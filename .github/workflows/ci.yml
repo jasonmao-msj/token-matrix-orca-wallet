@@ -107,8 +107,9 @@ jobs:
       - name: TypeScript typecheck
         run: npx --yes -p typescript tsc --noEmit
 
-      - name: Check panel inline script syntax & manifest version lockstep
+      - name: Check packager syntax, panel inline script syntax & manifest version lockstep
         run: |
+          node --check scripts/pack-release.mjs
           node -e '
             const fs = require("node:fs");
             const os = require("node:os");

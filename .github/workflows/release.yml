@@ -1,0 +1,269 @@
+name: Release Orca Wallet Plugin
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v1.2.0)"
+        required: true
+        type: string
+      summary:
+        description: "Short Chinese release summary (max 140 chars)"
+        required: false
+        default: "支持国内 COS 一键原地更新与版本签名校验"
+        type: string
+      requires_reconsent:
+        description: "Mark release as requiring Orca permission re-consent"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve release tag & version
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          INPUT_SUMMARY: ${{ github.event.inputs.summary }}
+          INPUT_RECONSENT: ${{ github.event.inputs.requires_reconsent }}
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${INPUT_TAG}"
+            SUMMARY="${INPUT_SUMMARY}"
+            RECONSENT="${INPUT_RECONSENT}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            TAG_MSG="$(git tag -l --format='%(contents:subject)' "$TAG" | tr '\r\n' ' ' | xargs || true)"
+            if [[ -n "$TAG_MSG" && "$TAG_MSG" != "Release $TAG" ]]; then
+              SUMMARY="${TAG_MSG}"
+            else
+              SUMMARY="$(git log -1 --pretty=%s)"
+            fi
+            RECONSENT="false"
+          fi
+          SUMMARY="$(printf '%s' "$SUMMARY" | tr '\r\n' ' ' | cut -c1-140)"
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Invalid stable release tag: $TAG (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "summary=$SUMMARY"
+            echo "requires_reconsent=$RECONSENT"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Prepare ambient Orca plugin typings for typecheck
+        run: |
+          mkdir -p .orca/types
+          cat <<'EOF' > .orca/types/tsconfig.json
+          {
+            "compilerOptions": {
+              "strict": true,
+              "noEmit": true,
+              "target": "ES2022",
+              "module": "ESNext",
+              "moduleResolution": "Bundler",
+              "lib": ["ES2022", "DOM"]
+            }
+          }
+          EOF
+          cat <<'EOF' > .orca/types/orca-ci.d.ts
+          declare module "orca/host" {
+            export type JsonValue =
+              | string
+              | number
+              | boolean
+              | null
+              | JsonValue[]
+              | { [key: string]: JsonValue };
+            export type Disposable = { dispose(): void };
+          }
+          declare module "orca/worker" {
+            import type { Disposable, JsonValue } from "orca/host";
+            export interface OrcaWorkerApi {
+              log(message: string): void;
+              storage: {
+                get(key: string): Promise<JsonValue | undefined>;
+                set(key: string, value: JsonValue): Promise<void>;
+                delete(key: string): Promise<void>;
+              };
+              settings: {
+                get(key: string): Promise<JsonValue | undefined>;
+                onDidChange(listener: (change: { key: string; value?: JsonValue }) => void): Disposable;
+              };
+              secrets: {
+                get(key: string): Promise<string | undefined>;
+                set(key: string, value: string): Promise<void>;
+                delete(key: string): Promise<void>;
+              };
+              host: {
+                call(method: string, params?: Record<string, JsonValue | undefined>): Promise<JsonValue>;
+              };
+              panels: {
+                post(event: string, payload?: JsonValue): void;
+                handle(
+                  method: string,
+                  handler: (input?: JsonValue) => JsonValue | Promise<JsonValue>,
+                ): Disposable;
+              };
+              commands: {
+                register(id: string, handler: () => void | Promise<void>): Disposable;
+              };
+            }
+          }
+          declare module "orca/testing" {
+            import type { JsonValue } from "orca/host";
+            export interface MockHostOptions {
+              settings?: Record<string, JsonValue>;
+              secrets?: Record<string, string>;
+              storage?: Record<string, JsonValue>;
+            }
+            export interface MockHost {
+              callsOf(method: string): unknown[];
+              data(): {
+                settings: Record<string, JsonValue>;
+                secrets: Record<string, string>;
+                storage: Record<string, JsonValue>;
+              };
+            }
+            export interface MountedWorker {
+              host: MockHost;
+              refusals: unknown[];
+              request(method: string, input?: JsonValue): Promise<JsonValue>;
+              command(id: string): Promise<void>;
+              deactivate(): Promise<void>;
+            }
+            export function mockHost(options?: MockHostOptions): MockHost;
+            export function mountWorker(
+              mod: unknown,
+              options: { host: MockHost },
+            ): Promise<MountedWorker>;
+          }
+          EOF
+
+      - name: TypeScript typecheck
+        run: npx --yes -p typescript tsc --noEmit
+
+      - name: Check packager, panel inline JS, and 3-way version lockstep
+        env:
+          TARGET_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          node --check scripts/pack-release.mjs
+          node -e '
+            const fs = require("node:fs");
+            const os = require("node:os");
+            const path = require("node:path");
+            const { execFileSync } = require("node:child_process");
+
+            const target = process.env.TARGET_VERSION;
+            const rawManifest = fs.readFileSync("orca-plugin.json");
+            if (rawManifest[0] === 0xef && rawManifest[1] === 0xbb && rawManifest[2] === 0xbf) {
+              throw new Error("orca-plugin.json must not have a UTF-8 BOM");
+            }
+            const manifest = JSON.parse(rawManifest.toString("utf8"));
+            const workerSrc = fs.readFileSync("src/worker.ts", "utf8");
+            const verMatch = workerSrc.match(/const PLUGIN_VERSION\s*=\s*"([^"]+)"/);
+            if (!verMatch || verMatch[1] !== manifest.version || manifest.version !== target) {
+              throw new Error(`3-way version mismatch: tag=${target}, orca-plugin.json=${manifest.version}, worker.ts=${verMatch?.[1]}`);
+            }
+
+            const html = fs.readFileSync("src/panel.html", "utf8");
+            const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+            if (scripts.length === 0) {
+              throw new Error("Expected at least one inline <script> in src/panel.html");
+            }
+            scripts.forEach((m, idx) => {
+              const tmp = path.join(os.tmpdir(), `panel-script-${idx}.js`);
+              fs.writeFileSync(tmp, m[1], "utf8");
+              try {
+                execFileSync(process.execPath, ["--check", tmp], { stdio: "inherit" });
+              } finally {
+                fs.unlinkSync(tmp);
+              }
+            });
+          '
+
+      - name: Pack & Ed25519-sign release bundle
+        env:
+          WALLET_RELEASE_SIGNING_KEY: ${{ secrets.WALLET_RELEASE_SIGNING_KEY }}
+          RELEASE_SUMMARY: ${{ steps.meta.outputs.summary }}
+          REQUIRES_RECONSENT: ${{ steps.meta.outputs.requires_reconsent }}
+        run: |
+          node scripts/pack-release.mjs \
+            --version "${{ steps.meta.outputs.version }}" \
+            --out-dir dist
+
+      - name: Create draft GitHub Release & publish atomically
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          SUMMARY: ${{ steps.meta.outputs.summary }}
+        run: |
+          BUNDLE="dist/orca-wallet-${VERSION}.bundle.json.gz"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; refusing to overwrite immutable signed release." >&2
+            exit 1
+          fi
+          gh release create "$TAG" \
+            --draft \
+            --title "Token Matrix Orca Wallet ${TAG}" \
+            --notes "${SUMMARY}" \
+            "$BUNDLE" \
+            "dist/orca-wallet-manifest.json" \
+            "dist/SHA256SUMS.txt"
+
+          gh release edit "$TAG" --draft=false
+
+      - name: Wait for /releases/latest to reflect published tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          for i in $(seq 1 15); do
+            LATEST_TAG="$(gh api "repos/${{ github.repository }}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+            if [[ "$LATEST_TAG" == "$TAG" ]]; then
+              echo "GitHub /releases/latest now points to $TAG"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "Timed out waiting 45s for /releases/latest to reflect $TAG (last seen: ${LATEST_TAG:-none})" >&2
+          exit 1
+
+      - name: Trigger optional HMAC-signed release webhook
+        env:
+          WEBHOOK_URL: ${{ secrets.RELEASE_WEBHOOK_URL }}
+          WEBHOOK_SECRET: ${{ secrets.RELEASE_WEBHOOK_SECRET }}
+        run: |
+          if [[ -z "$WEBHOOK_URL" ]]; then
+            echo "RELEASE_WEBHOOK_URL not configured; skipping webhook push (matrix background sync will mirror automatically)."
+            exit 0
+          fi
+          sig_header=()
+          if [[ -n "$WEBHOOK_SECRET" ]]; then
+            sig="$(openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" dist/orca-wallet-manifest.json | awk '{print $NF}')"
+            sig_header=(-H "X-Matrix-Signature-256: sha256=${sig}")
+          fi
+          curl --fail-with-body -sS --retry 3 --retry-delay 2 --retry-all-errors \
+            --connect-timeout 20 --max-time 60 -X POST "$WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            "${sig_header[@]}" \
+            --data-binary @dist/orca-wallet-manifest.json

@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http, { type IncomingMessage, type Server } from "node:http";
+import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import zlib from "node:zlib";
 import { mockHost, mountWorker } from "orca/testing";
 import { readInstallerHandoff } from "./handoff";
-import type { CompleteCodeResult, StartAuthResult, WalletSummary } from "./types";
+import type { ApplyUpdateResult, CompleteCodeResult, StartAuthResult, UpdateNotice, WalletSummary } from "./types";
+import * as updaterMod from "./updater";
 import * as workerMod from "./worker";
 
 function readRequestHeaders(req: IncomingMessage): Record<string, string | undefined> {
@@ -40,6 +42,10 @@ function startMockMatrixServer() {
   let summaryLevelOverride: "normal" | "low" | "critical" | null | undefined = undefined;
   let overviewLevelOverride: "normal" | "low" | "critical" | null | undefined = undefined;
   let updateDownloadUrl: string | undefined = undefined;
+  let updateNoticeOverride: UpdateNotice | null | undefined = undefined;
+  let customRouteHandler:
+    | ((req: IncomingMessage, res: ServerResponse, reqUrl: URL) => boolean)
+    | null = null;
   let pollSec = 300;
   let revokedCount = 0;
   let summaryCalls = 0;
@@ -48,6 +54,8 @@ function startMockMatrixServer() {
   let overview304Count = 0;
   let lastSummaryIfNoneMatch: string | null = null;
   let lastOverviewIfNoneMatch: string | null = null;
+  let lastSummaryPluginVersion: string | null = null;
+  let lastOverviewPluginVersion: string | null = null;
   let lastIssuedCode = "";
   let lastChallenge = "";
   let forceUnauthorized = false;
@@ -61,6 +69,10 @@ function startMockMatrixServer() {
     req.on("data", (c) => chunks.push(typeof c === "string" ? c : new TextDecoder().decode(c)));
     req.on("end", () => {
       const bodyRaw = chunks.join("");
+
+      if (customRouteHandler && customRouteHandler(req, res, reqUrl)) {
+        return;
+      }
 
       if (method === "POST" && reqUrl.pathname === "/api/plugin/oauth/token") {
         const parsed = JSON.parse(bodyRaw) as {
@@ -113,6 +125,7 @@ function startMockMatrixServer() {
         summaryCalls += 1;
         const inm = reqHeaders?.["if-none-match"] ?? null;
         lastSummaryIfNoneMatch = inm;
+        lastSummaryPluginVersion = reqHeaders?.["x-plugin-version"] ?? null;
         const override = nextSummaryOverrides.shift();
         if (override) {
           const headers: Record<string, string> = { "content-type": "application/json" };
@@ -158,6 +171,7 @@ function startMockMatrixServer() {
         overviewCalls += 1;
         const inm = reqHeaders?.["if-none-match"] ?? null;
         lastOverviewIfNoneMatch = inm;
+        lastOverviewPluginVersion = reqHeaders?.["x-plugin-version"] ?? null;
         const override = nextOverviewOverrides.shift();
         if (override) {
           const headers: Record<string, string> = { "content-type": "application/json" };
@@ -233,11 +247,14 @@ function startMockMatrixServer() {
                 lowBalanceYuan: 10,
                 criticalBalanceYuan: 1,
               },
-              update: {
-                version: "1.2.0",
-                summary: "新增性能优化",
-                ...(updateDownloadUrl ? { downloadUrl: updateDownloadUrl } : {}),
-              },
+              update:
+                updateNoticeOverride !== undefined
+                  ? updateNoticeOverride
+                  : {
+                      version: "1.3.0",
+                      summary: "新增性能优化",
+                      ...(updateDownloadUrl ? { downloadUrl: updateDownloadUrl } : {}),
+                    },
             },
             updatedAt: new Date().toISOString(),
           }),
@@ -286,6 +303,14 @@ function startMockMatrixServer() {
     setUpdateDownloadUrl(url: string | undefined) {
       updateDownloadUrl = url;
     },
+    setUpdateNotice(notice: UpdateNotice | null | undefined) {
+      updateNoticeOverride = notice;
+    },
+    setCustomRouteHandler(
+      handler: ((req: IncomingMessage, res: ServerResponse, reqUrl: URL) => boolean) | null,
+    ) {
+      customRouteHandler = handler;
+    },
     setPollSec(v: number) {
       pollSec = v;
     },
@@ -307,6 +332,8 @@ function startMockMatrixServer() {
         overview304Count,
         lastSummaryIfNoneMatch,
         lastOverviewIfNoneMatch,
+        lastSummaryPluginVersion,
+        lastOverviewPluginVersion,
       };
     },
     close() {
@@ -464,7 +491,7 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
     // Initially signed out -> status bar shows 未登录
     const initial = (await worker.request("wallet:getState")) as unknown as WalletSummary;
     assert.equal(initial.authStatus, "signed_out");
-    assert.equal(initial.pluginVersion, "1.1.2");
+    assert.equal(initial.pluginVersion, "1.2.0");
 
     // Start Scheme A browser OAuth -> clean authorize URL with PKCE challenge & loopback redirect_uri
     const started = (await worker.request("wallet:startBrowserAuth")) as unknown as StartAuthResult;
@@ -492,7 +519,8 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
     assert.equal(signedIn.account.nickname, "RealUser");
     assert.equal(signedIn.balanceYuan, 186.4);
     assert.equal(signedIn.models.length, 2);
-    assert.equal(signedIn.updateVisible, true, "remote v1.2.0 > v1.1.2 should surface update notice");
+    assert.equal(signedIn.updateVisible, true, "remote v1.3.0 > v1.2.0 should surface update notice");
+    assert.equal(mock.getStats().lastOverviewPluginVersion, "1.2.0");
 
     // Concurrent wallet:refresh calls settle with refreshing === false and update low-balance tone
     mock.setBalance(6.8);
@@ -1218,11 +1246,11 @@ test("handoff tolerates optional keyFingerprint and startup always inspects/clea
   }
 });
 
-test("applyPluginUpdate verifies post-update version via orca plugin list and prevents local.wallet fake-update loop", async () => {
+test("applyPluginUpdate cohort routing: legacy local.wallet fallback, dev mode guide, and git plugin verified upgrade", async () => {
   const mock = startMockMatrixServer();
   const origin = await mock.listen();
 
-  // Case 1: local.wallet update returns ok:true, but post-update version remains 1.1.2 (< 1.2.0)
+  // Case 1: Legacy non-current/ local.wallet -> NEVER self-uninstall or overwrite; returns fallback
   const cliCalls1: string[][] = [];
   const scheduler1 = createFakeScheduler(1_760_000_000_000, 0.5);
   workerMod.setWorkerRuntimeForTest({
@@ -1238,17 +1266,14 @@ test("applyPluginUpdate verifies post-update version via orca plugin list and pr
               plugins: [
                 {
                   pluginKey: "local.wallet",
-                  version: "1.1.2",
+                  version: "1.2.0",
                   isDev: false,
-                  source: { kind: "local", reference: "/Users/demo/.token-matrix/orca-wallet-plugin/current" },
+                  source: { kind: "local-path", reference: "/Users/demo/.legacy-wallet-folder" },
                 },
               ],
             },
           }),
         };
-      }
-      if (args[1] === "update" && args[2] === "local.wallet") {
-        return { ok: true, stdout: JSON.stringify({ ok: true }) };
       }
       return { ok: false, stdout: "" };
     },
@@ -1264,21 +1289,21 @@ test("applyPluginUpdate verifies post-update version via orca plugin list and pr
     await worker1.request("wallet:panelOpened");
     await waitFor(() => mock.getStats().overviewCalls === 1, "overview loads remote update notice");
 
-    const res = (await worker1.request("wallet:applyUpdate")) as unknown as {
-      ok: boolean;
-      fallbackUrl?: string;
-      message?: string;
-    };
-    assert.equal(res.ok, false, "must NOT report success when local.wallet version did not advance");
+    const res = (await worker1.request("wallet:applyUpdate")) as unknown as ApplyUpdateResult;
+    assert.equal(res.ok, false);
+    assert.equal(res.status, "fallback");
     assert.equal(res.fallbackUrl, "https://www.token-matrix.com/#download");
-    assert.equal(res.message, "当前为安装包内置版本，请更新 Token Matrix 安装助手获取最新版钱包插件");
-    assert.equal(cliCalls1.filter((c) => c[1] === "list").length, 2, "must re-query plugin list after update");
+    assert.equal(
+      cliCalls1.some((c) => c[1] === "update" || c[1] === "uninstall"),
+      false,
+      "legacy local.wallet must never invoke update or uninstall",
+    );
   } finally {
     await worker1.deactivate();
     workerMod.setWorkerRuntimeForTest(null);
   }
 
-  // Case 2: git-installed jasonmao-msj.wallet advances from 1.1.2 -> 1.2.0 -> returns ok:true
+  // Case 2: git-installed jasonmao-msj.wallet advances from 1.2.0 -> 1.3.0 -> returns ok:true, status:"updated"
   let listCount2 = 0;
   const scheduler2 = createFakeScheduler(1_760_000_000_000, 0.5);
   workerMod.setWorkerRuntimeForTest({
@@ -1294,7 +1319,7 @@ test("applyPluginUpdate verifies post-update version via orca plugin list and pr
               plugins: [
                 {
                   pluginKey: "jasonmao-msj.wallet",
-                  version: listCount2 === 1 ? "1.1.2" : "1.2.0",
+                  version: listCount2 === 1 ? "1.2.0" : "1.3.0",
                   isDev: false,
                   source: { kind: "git" },
                 },
@@ -1320,17 +1345,60 @@ test("applyPluginUpdate verifies post-update version via orca plugin list and pr
     await worker2.request("wallet:panelOpened");
     await waitFor(() => mock.getStats().overviewCalls === 2, "overview loads update notice for git plugin");
 
-    const res = (await worker2.request("wallet:applyUpdate")) as unknown as {
-      ok: boolean;
-      updated?: boolean;
-      message?: string;
-    };
+    const res = (await worker2.request("wallet:applyUpdate")) as unknown as ApplyUpdateResult;
     assert.equal(res.ok, true);
+    assert.equal(res.status, "updated");
     assert.equal(res.updated, true);
-    assert.equal(res.message, "已更新至 v1.2.0");
+    assert.equal(res.targetVersion, "1.3.0");
+    assert.equal(res.message, "已更新至 v1.3.0");
     assert.equal(listCount2, 2);
   } finally {
     await worker2.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
+  }
+
+  // Case 3: isDev plugin -> guides manual source update
+  const scheduler3 = createFakeScheduler(1_760_000_000_000, 0.5);
+  workerMod.setWorkerRuntimeForTest({
+    ...scheduler3.overrides,
+    runOrcaCliJson: async (args) => {
+      if (args[1] === "list") {
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              plugins: [
+                {
+                  pluginKey: "dev.wallet",
+                  id: "wallet",
+                  version: "1.2.0",
+                  isDev: true,
+                  source: { kind: "local-path", reference: "/Users/dev/token-matrix-orca-wallet" },
+                },
+              ],
+            },
+          }),
+        };
+      }
+      return { ok: false, stdout: "" };
+    },
+  });
+  const worker3 = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: origin },
+      secrets: { "wallet.readToken": mock.token },
+    }),
+  });
+  try {
+    await worker3.request("wallet:panelOpened");
+    await waitFor(() => mock.getStats().overviewCalls === 3, "overview loads update notice for dev plugin");
+    const res = (await worker3.request("wallet:applyUpdate")) as unknown as ApplyUpdateResult;
+    assert.equal(res.ok, false);
+    assert.equal(res.status, "fallback");
+    assert.ok((res.message ?? "").includes("开发模式"));
+  } finally {
+    await worker3.deactivate();
     workerMod.setWorkerRuntimeForTest(null);
     mock.close();
   }
@@ -1515,6 +1583,950 @@ test("non-Asia/Shanghai timezone preserves overview todayYuan during /summary re
   } finally {
     await worker.deactivate();
     workerMod.setWorkerRuntimeForTest(null);
+    mock.close();
+  }
+});
+
+const MINIMAL_PNG_BYTES = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+]);
+
+function createTestEd25519Keypair(): { keyId: string; publicKeySpkiB64: string; privateKeyPem: string } {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519", {
+    publicKeyEncoding: { type: "spki", format: "der" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+  return {
+    keyId: "k1",
+    publicKeySpkiB64: (publicKey as Uint8Array as { toString(enc: "base64"): string }).toString("base64"),
+    privateKeyPem: String(privateKey),
+  };
+}
+
+interface BuildTestBundleOptions {
+  version?: string;
+  minOrca?: string;
+  manifestOverrides?: Record<string, unknown>;
+  manifestUtf8Bom?: boolean;
+  workerCodeOverride?: string;
+  extraFiles?: Array<{ path: string; bytes: Uint8Array; rawBase64?: string; sizeOverride?: number; sha256Override?: string }>;
+  iconBytes?: Uint8Array;
+}
+
+function buildSignedTestBundle(
+  privateKeyPem: string,
+  opts: BuildTestBundleOptions = {},
+): {
+  gzBytes: Uint8Array;
+  sha256: string;
+  size: number;
+  signature: string;
+  version: string;
+  minOrca: string;
+} {
+  const version = opts.version ?? "1.3.0";
+  const minOrca = opts.minOrca ?? "1.4.300";
+  const manifestObj: Record<string, unknown> = {
+    manifestVersion: 2,
+    execution: "trusted-worker",
+    id: "wallet",
+    name: "Token Matrix 钱包",
+    version,
+    icon: "assets/icon.png",
+    engines: { orca: `>=${minOrca}` },
+    pluginApi: 1,
+    main: "src/worker.ts",
+    capabilities: [
+      { kind: "storage:own" },
+      { kind: "settings:own" },
+      { kind: "secrets:own" },
+      { kind: "notifications:show" },
+    ],
+    contributes: {
+      panels: [{ id: "wallet", title: "Token Matrix 钱包", entry: "src/panel.html", ui: "html" }],
+      commands: [{ id: "wallet.refresh", title: "Refresh" }],
+    },
+    ...(opts.manifestOverrides ?? {}),
+  };
+
+  let manifestBytes = Buffer.from(JSON.stringify(manifestObj, null, 2), "utf8");
+  if (opts.manifestUtf8Bom) {
+    manifestBytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), manifestBytes]);
+  }
+  const workerBytes = Buffer.from(
+    opts.workerCodeOverride ?? `const PLUGIN_VERSION = "${version}";\nexport default async function activate() {}\n`,
+    "utf8",
+  );
+  const panelBytes = Buffer.from("<!doctype html><html><body>ok</body></html>", "utf8");
+  const iconBytes = opts.iconBytes ?? MINIMAL_PNG_BYTES;
+
+  const baseFiles: Array<{
+    path: string;
+    bytes: Uint8Array;
+    rawBase64?: string;
+    sizeOverride?: number;
+    sha256Override?: string;
+  }> = [
+    { path: "assets/icon.png", bytes: iconBytes },
+    { path: "orca-plugin.json", bytes: manifestBytes },
+    { path: "src/panel.html", bytes: panelBytes },
+    { path: "src/worker.ts", bytes: workerBytes },
+    ...(opts.extraFiles ?? []),
+  ];
+
+  const bundleObj = {
+    schemaVersion: 1,
+    pluginId: "wallet",
+    version,
+    minOrca,
+    publishedAt: "2026-12-20T17:30:00.000Z",
+    files: baseFiles.map((f) => ({
+      path: f.path,
+      size: f.sizeOverride ?? f.bytes.byteLength,
+      sha256: f.sha256Override ?? updaterMod.sha256Hex(f.bytes),
+      base64: f.rawBase64 ?? Buffer.from(f.bytes).toString("base64"),
+    })),
+  };
+
+  const gzBytes = zlib.gzipSync(Buffer.from(JSON.stringify(bundleObj), "utf8"));
+  const sha256 = updaterMod.sha256Hex(gzBytes);
+  const size = gzBytes.byteLength;
+  const payload = Buffer.from(updaterMod.buildBundleSigningPayload(version, sha256, size), "utf8");
+  const privKey = crypto.createPrivateKey({ key: privateKeyPem, format: "pem", type: "pkcs8" });
+  const signature = crypto.sign(null, payload, privKey).toString("base64");
+
+  return { gzBytes, sha256, size, signature, version, minOrca };
+}
+
+test("strict stable SemVer, Orca prerelease-below-release engine range, URL allowlist, and SSRF IP guard", () => {
+  // Strict stable SemVer rejects prereleases, v-prefixes, leading zeros, extra segments
+  assert.equal(workerMod.isNewerSemver("1.3.0", "1.2.0"), true);
+  assert.equal(workerMod.isNewerSemver("1.3.0-rc.1", "1.2.0"), false);
+  assert.equal(workerMod.isNewerSemver("v1.3.0", "1.2.0"), false);
+  assert.equal(workerMod.isNewerSemver("01.3.0", "1.2.0"), false);
+  assert.equal(workerMod.isNewerSemver("1.3.0.1", "1.2.0"), false);
+
+  // Orca prerelease-below-release semantics
+  assert.equal(updaterMod.satisfiesOrcaEngineRange("1.4.300", "1.4.300"), true);
+  assert.equal(updaterMod.satisfiesOrcaEngineRange("1.4.300", ">=1.4.300"), true);
+  assert.equal(updaterMod.satisfiesOrcaEngineRange("1.4.300-beta.1", "1.4.300"), false);
+  assert.equal(updaterMod.satisfiesOrcaEngineRange("1.4.301-alpha.1", "1.4.300"), true);
+  assert.equal(updaterMod.satisfiesOrcaEngineRange("1.4.299", "1.4.300"), false);
+  assert.equal(updaterMod.satisfiesOrcaEngineRange("1.4.300+20261220", "1.4.300"), true);
+  assert.equal(updaterMod.satisfiesOrcaEngineRange("not-a-version", "1.4.300"), false);
+  assert.equal(updaterMod.parseOrcaCliVersion("orca 1.4.300-beta.2\n"), "1.4.300-beta.2");
+
+  // Bundle host allowlist
+  assert.equal(
+    updaterMod.isAllowedBundleUrl("https://www.token-matrix.com/api/downloads/orca-wallet/bundle/1.3.0"),
+    true,
+  );
+  assert.equal(
+    updaterMod.isAllowedBundleUrl("https://bucket-123.cos.ap-shanghai.myqcloud.com/orca-wallet/1.3.0/a.gz"),
+    true,
+  );
+  assert.equal(
+    updaterMod.isAllowedBundleUrl(
+      "https://github.com/jasonmao-msj/token-matrix-orca-wallet/releases/download/v1.3.0/orca-wallet-1.3.0.bundle.json.gz",
+    ),
+    true,
+  );
+  assert.equal(
+    updaterMod.isAllowedBundleUrl("https://objects.githubusercontent.com/github-production-release-asset/1"),
+    true,
+  );
+  assert.equal(
+    updaterMod.isAllowedBundleUrl("https://release-assets.githubusercontent.com/asset/1"),
+    true,
+  );
+  assert.equal(
+    updaterMod.isAllowedBundleUrl("https://github.com/attacker/other-repo/releases/download/v1.0.0/x.gz"),
+    false,
+  );
+  assert.equal(updaterMod.isAllowedBundleUrl("http://www.token-matrix.com/bundle.gz"), false);
+  assert.equal(updaterMod.isAllowedBundleUrl("https://evil.example.com/bundle.gz"), false);
+  assert.equal(updaterMod.isAllowedBundleUrl("https://user:pass@www.token-matrix.com/bundle.gz"), false);
+
+  // SSRF private/reserved IPv4 & IPv6 detection
+  for (const blocked of [
+    "127.0.0.1",
+    "10.0.0.1",
+    "172.16.5.1",
+    "192.168.1.10",
+    "169.254.169.254",
+    "100.64.0.1",
+    "0.0.0.0",
+    "::1",
+    "::",
+    "fc00::1",
+    "fd12:3456::1",
+    "fe80::1",
+    "::ffff:127.0.0.1",
+    "::ffff:10.0.0.1",
+    "::ffff:169.254.169.254",
+    "64:ff9b::127.0.0.1",
+  ]) {
+    assert.equal(updaterMod.isPrivateOrReservedIp(blocked), true, `expected ${blocked} to be blocked`);
+  }
+  for (const allowed of ["1.1.1.1", "8.8.8.8", "124.156.10.20", "2606:4700:4700::1111"]) {
+    assert.equal(updaterMod.isPrivateOrReservedIp(allowed), false, `expected ${allowed} to be public`);
+  }
+});
+
+test("downloadVerifiedBundle enforces Ed25519 signing, pinned origin, manual redirects, SSRF DNS, wire cap, and gzip bomb cap", async () => {
+  const keys = createTestEd25519Keypair();
+  const validBundle = buildSignedTestBundle(keys.privateKeyPem, { version: "1.3.0" });
+
+  let mode:
+    | "ok_redirect"
+    | "tamper_bytes"
+    | "evil_redirect"
+    | "redirect_loop"
+    | "oversize_wire"
+    | "gzip_bomb" = "ok_redirect";
+  let lastAuthHeader: string | undefined = undefined;
+  let lastCookieHeader: string | undefined = undefined;
+
+  const bombPayload = zlib.gzipSync(Buffer.from("0".repeat(2 * 1024 * 1024 + 4096), "utf8"));
+  const bombSha = updaterMod.sha256Hex(bombPayload);
+  const bombSig = crypto
+    .sign(
+      null,
+      Buffer.from(updaterMod.buildBundleSigningPayload("1.3.0", bombSha, bombPayload.byteLength), "utf8"),
+      crypto.createPrivateKey({ key: keys.privateKeyPem, format: "pem", type: "pkcs8" }),
+    )
+    .toString("base64");
+
+  const server = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+    const headers = readRequestHeaders(req);
+    lastAuthHeader = headers.authorization;
+    lastCookieHeader = headers.cookie;
+
+    if (reqUrl.pathname === "/api/downloads/orca-wallet/bundle/1.3.0") {
+      if (mode === "ok_redirect") {
+        res.writeHead(302, { location: "/cos/orca-wallet-1.3.0.bundle.json.gz" });
+        res.end();
+        return;
+      }
+      if (mode === "evil_redirect") {
+        res.writeHead(302, { location: "https://evil.example.com/bundle.gz" });
+        res.end();
+        return;
+      }
+      if (mode === "redirect_loop") {
+        res.writeHead(302, { location: "/api/downloads/orca-wallet/bundle/1.3.0" });
+        res.end();
+        return;
+      }
+      if (mode === "tamper_bytes") {
+        const tampered = Buffer.from(validBundle.gzBytes);
+        tampered[tampered.byteLength - 1] = tampered[tampered.byteLength - 1]! ^ 0xff;
+        res.writeHead(200, { "content-type": "application/gzip" });
+        res.end(tampered);
+        return;
+      }
+      if (mode === "oversize_wire") {
+        res.writeHead(200, { "content-type": "application/gzip" });
+        res.end(Buffer.from(new Uint8Array(updaterMod.MAX_BUNDLE_COMPRESSED_BYTES + 128)));
+        return;
+      }
+      if (mode === "gzip_bomb") {
+        res.writeHead(200, { "content-type": "application/gzip" });
+        res.end(bombPayload);
+        return;
+      }
+    }
+
+    if (reqUrl.pathname === "/cos/orca-wallet-1.3.0.bundle.json.gz") {
+      res.writeHead(200, { "content-type": "application/gzip" });
+      res.end(validBundle.gzBytes);
+      return;
+    }
+
+    res.writeHead(404);
+    res.end("Not Found");
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const origin = `http://127.0.0.1:${getServerPort(server)}`;
+
+  try {
+    updaterMod.setUpdaterOverridesForTest({
+      trustedSigningKeys: { [keys.keyId]: keys.publicKeySpkiB64 },
+      updateOrigin: origin,
+      allowLoopbackHttp: true,
+    });
+
+    // 1) Valid signed bundle through 302 redirect succeeds with zero auth/cookie headers
+    mode = "ok_redirect";
+    const verified = await updaterMod.downloadVerifiedBundle({
+      expectedVersion: "1.3.0",
+      expectedSha256: validBundle.sha256,
+      expectedSize: validBundle.size,
+      signatureKeyId: "k1",
+      signature: validBundle.signature,
+      apiOrigin: origin,
+    });
+    assert.equal(verified.version, "1.3.0");
+    assert.equal(verified.files.length, 4);
+    assert.equal(lastAuthHeader, undefined, "bundle download must send zero Authorization header");
+    assert.equal(lastCookieHeader, undefined, "bundle download must send zero Cookie header");
+
+    // 2) Pinned origin lock: mismatched apiOrigin immediately rejected
+    await assert.rejects(
+      () =>
+        updaterMod.downloadVerifiedBundle({
+          expectedVersion: "1.3.0",
+          expectedSha256: validBundle.sha256,
+          expectedSize: validBundle.size,
+          signatureKeyId: "k1",
+          signature: validBundle.signature,
+          apiOrigin: "https://rogue.example.com",
+        }),
+      /update_origin_mismatch/,
+    );
+
+    // 3) Signature tampering & unknown keyId rejected
+    const badSig = Buffer.from(validBundle.signature, "base64");
+    badSig[0] = badSig[0]! ^ 0xff;
+    await assert.rejects(
+      () =>
+        updaterMod.downloadVerifiedBundle({
+          expectedVersion: "1.3.0",
+          expectedSha256: validBundle.sha256,
+          expectedSize: validBundle.size,
+          signatureKeyId: "k1",
+          signature: badSig.toString("base64"),
+          apiOrigin: origin,
+        }),
+      /bundle_signature_invalid/,
+    );
+    await assert.rejects(
+      () =>
+        updaterMod.downloadVerifiedBundle({
+          expectedVersion: "1.3.0",
+          expectedSha256: validBundle.sha256,
+          expectedSize: validBundle.size,
+          signatureKeyId: "k99",
+          signature: validBundle.signature,
+          apiOrigin: origin,
+        }),
+      /bundle_signature_invalid/,
+    );
+
+    // 4) Byte tampering rejected by sha256 check
+    mode = "tamper_bytes";
+    await assert.rejects(
+      () =>
+        updaterMod.downloadVerifiedBundle({
+          expectedVersion: "1.3.0",
+          expectedSha256: validBundle.sha256,
+          expectedSize: validBundle.size,
+          signatureKeyId: "k1",
+          signature: validBundle.signature,
+          apiOrigin: origin,
+        }),
+      /bundle_sha256_mismatch/,
+    );
+
+    // 5) Manual redirect to disallowed host rejected
+    mode = "evil_redirect";
+    await assert.rejects(
+      () =>
+        updaterMod.downloadVerifiedBundle({
+          expectedVersion: "1.3.0",
+          expectedSha256: validBundle.sha256,
+          expectedSize: validBundle.size,
+          signatureKeyId: "k1",
+          signature: validBundle.signature,
+          apiOrigin: origin,
+        }),
+      /bundle_url_not_allowed/,
+    );
+
+    // 6) > 3 redirect hops rejected
+    mode = "redirect_loop";
+    await assert.rejects(
+      () =>
+        updaterMod.downloadVerifiedBundle({
+          expectedVersion: "1.3.0",
+          expectedSha256: validBundle.sha256,
+          expectedSize: validBundle.size,
+          signatureKeyId: "k1",
+          signature: validBundle.signature,
+          apiOrigin: origin,
+        }),
+      /bundle_too_many_redirects/,
+    );
+
+    // 7) Streaming wire size cap (> 512 KiB) rejected
+    mode = "oversize_wire";
+    await assert.rejects(
+      () =>
+        updaterMod.downloadVerifiedBundle({
+          expectedVersion: "1.3.0",
+          expectedSha256: validBundle.sha256,
+          signatureKeyId: "k1",
+          signature: validBundle.signature,
+          apiOrigin: origin,
+        }),
+      /bundle_wire_too_large/,
+    );
+
+    // 8) Streaming gunzip 2 MiB bomb cap rejected even with valid signature!
+    mode = "gzip_bomb";
+    assert.ok(bombPayload.byteLength < 10_000, "gzip bomb should be tiny on wire");
+    await assert.rejects(
+      () =>
+        updaterMod.downloadVerifiedBundle({
+          expectedVersion: "1.3.0",
+          expectedSha256: bombSha,
+          expectedSize: bombPayload.byteLength,
+          signatureKeyId: "k1",
+          signature: bombSig,
+          apiOrigin: origin,
+        }),
+      /bundle_uncompressed_too_large/,
+    );
+
+    // 9) DNS private-IP SSRF guard blocks allowlisted HTTPS host resolving to 169.254.169.254
+    updaterMod.setUpdaterOverridesForTest({
+      trustedSigningKeys: { [keys.keyId]: keys.publicKeySpkiB64 },
+      updateOrigin: "https://www.token-matrix.com",
+      allowLoopbackHttp: false,
+      dnsLookup: async () => [{ address: "169.254.169.254", family: 4 }],
+    });
+    await assert.rejects(
+      () =>
+        updaterMod.downloadVerifiedBundle({
+          expectedVersion: "1.3.0",
+          expectedSha256: validBundle.sha256,
+          expectedSize: validBundle.size,
+          signatureKeyId: "k1",
+          signature: validBundle.signature,
+          apiOrigin: "https://www.token-matrix.com",
+        }),
+      /ssrf_blocked_dns/,
+    );
+  } finally {
+    updaterMod.setUpdaterOverridesForTest(null);
+    server.close();
+  }
+});
+
+test("validateBundleJson rejects structural violations, case collisions, BOM, bad PNG, capability drift, and version lockstep mismatch", async () => {
+  const keys = createTestEd25519Keypair();
+
+  const unzipAndValidate = async (opts: BuildTestBundleOptions) => {
+    const built = buildSignedTestBundle(keys.privateKeyPem, opts);
+    const uncompressed = await updaterMod.gunzipWithLimit(built.gzBytes);
+    return updaterMod.validateBundleJson(uncompressed, built.version, {
+      sha256: built.sha256,
+      compressedSize: built.size,
+    });
+  };
+
+  // Path traversal & disallowed paths
+  await assert.rejects(
+    () => unzipAndValidate({ extraFiles: [{ path: "../escape.ts", bytes: Buffer.from("x", "utf8") }] }),
+    /bundle_disallowed_path/,
+  );
+  await assert.rejects(
+    () => unzipAndValidate({ extraFiles: [{ path: "src/.hidden.ts", bytes: Buffer.from("x", "utf8") }] }),
+    /bundle_disallowed_path/,
+  );
+  await assert.rejects(
+    () => unzipAndValidate({ extraFiles: [{ path: "src/CON.ts", bytes: Buffer.from("x", "utf8") }] }),
+    /bundle_disallowed_path/,
+  );
+  await assert.rejects(
+    () => unzipAndValidate({ extraFiles: [{ path: "src/__proto__.ts", bytes: Buffer.from("x", "utf8") }] }),
+    /bundle_disallowed_path/,
+  );
+
+  // Case-insensitive collision
+  await assert.rejects(
+    () =>
+      unzipAndValidate({
+        extraFiles: [
+          { path: "src/Helper.ts", bytes: Buffer.from("export const a = 1;", "utf8") },
+          { path: "src/helper.ts", bytes: Buffer.from("export const a = 2;", "utf8") },
+        ],
+      }),
+    /bundle_duplicate_path/,
+  );
+
+  // UTF-8 BOM on orca-plugin.json
+  await assert.rejects(
+    () => unzipAndValidate({ manifestUtf8Bom: true }),
+    /bundle_manifest_utf8_bom/,
+  );
+
+  // Bad PNG magic bytes
+  await assert.rejects(
+    () => unzipAndValidate({ iconBytes: Buffer.from("not-a-png-file", "utf8") }),
+    /bundle_invalid_png_magic/,
+  );
+
+  // Capability drift & forbidden contributes
+  await assert.rejects(
+    () =>
+      unzipAndValidate({
+        manifestOverrides: {
+          capabilities: [{ kind: "storage:own" }, { kind: "shell:exec" }],
+        },
+      }),
+    /bundle_manifest_disallowed_capability/,
+  );
+  await assert.rejects(
+    () =>
+      unzipAndValidate({
+        manifestOverrides: {
+          contributes: {
+            panels: [{ id: "wallet", title: "W", entry: "src/panel.html", ui: "html" }],
+            hooks: [{ event: "beforeSave" }],
+          },
+        },
+      }),
+    /bundle_manifest_forbidden_contributes/,
+  );
+  await assert.rejects(
+    () =>
+      unzipAndValidate({
+        manifestOverrides: {
+          contributes: {
+            panels: [{ id: "wallet", title: "W", entry: "src/panel.html", ui: "html" }],
+            commands: [{ id: "wallet.refresh", title: "R", replaces: "orca.refresh" }],
+          },
+        },
+      }),
+    /bundle_manifest_command_replaces_forbidden/,
+  );
+
+  // 3-way version lockstep mismatch in src/worker.ts
+  await assert.rejects(
+    () => unzipAndValidate({ workerCodeOverride: 'const PLUGIN_VERSION = "1.2.0";\n' }),
+    /bundle_worker_version_lockstep_failed/,
+  );
+
+  // Non-canonical base64 padding bits
+  await assert.rejects(
+    () =>
+      unzipAndValidate({
+        extraFiles: [{ path: "src/pad.ts", bytes: Buffer.from("a", "utf8"), rawBase64: "YR==" }],
+      }),
+    /bundle_non_canonical_base64/,
+  );
+});
+
+test("stageAndSwapPluginDir enforces .update.lock, symlink rejection, stale cleanup, Windows EPERM retry, and step-2 rollback", async () => {
+  const keys = createTestEd25519Keypair();
+  const builtV13 = buildSignedTestBundle(keys.privateKeyPem, { version: "1.3.0" });
+  const verifiedV13 = updaterMod.validateBundleJson(
+    await updaterMod.gunzipWithLimit(builtV13.gzBytes),
+    "1.3.0",
+    { sha256: builtV13.sha256, compressedSize: builtV13.size },
+  );
+
+  const tmpRoot = path.join(os.tmpdir(), `tm-swap-test-${crypto.randomBytes(6).toString("hex")}`);
+  const baseDir = path.join(tmpRoot, "orca-wallet-plugin");
+  const currentDir = path.join(baseDir, "current");
+  fs.mkdirSync(currentDir, { recursive: true });
+  fs.writeFileSync(path.join(currentDir, "marker.txt"), "v1.2.0-old", "utf8");
+
+  let fakeNow = 1_760_000_000_000;
+  try {
+    // 1) Active fresh .update.lock blocks concurrent update
+    const lockPath = path.join(baseDir, ".update.lock");
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: process.pid, owner: "installer", startedAtMs: fakeNow - 10_000 }),
+      "utf8",
+    );
+    updaterMod.setUpdaterOverridesForTest({
+      pluginBaseDir: baseDir,
+      now: () => fakeNow,
+      sleep: async () => {},
+    });
+    await assert.rejects(() => updaterMod.stageAndSwapPluginDir(verifiedV13), /update_lock_busy/);
+
+    // 2) Stale .update.lock (> 120s) is reclaimed, stale .staging-* (> 5m) is swept, and EPERM retries succeed
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: process.pid, owner: "installer", startedAtMs: fakeNow - 180_000 }),
+      "utf8",
+    );
+    const staleStaging = path.join(baseDir, ".staging-1.1.0-999-deadbeef");
+    fs.mkdirSync(staleStaging, { recursive: true });
+    const oldTime = new Date(fakeNow - 10 * 60 * 1000);
+    fs.utimesSync(staleStaging, oldTime, oldTime);
+
+    let renameAttempts = 0;
+    updaterMod.setUpdaterOverridesForTest({
+      pluginBaseDir: baseDir,
+      now: () => fakeNow,
+      sleep: async () => {},
+      renameSync: (from, to) => {
+        renameAttempts += 1;
+        if (renameAttempts <= 2) {
+          const err = new Error("busy") as Error & { code?: string };
+          err.code = "EPERM";
+          throw err;
+        }
+        fs.renameSync(from, to);
+      },
+    });
+
+    await updaterMod.stageAndSwapPluginDir(verifiedV13);
+    assert.equal(fs.existsSync(lockPath), false, ".update.lock cleaned up in finally");
+    assert.equal(fs.existsSync(staleStaging), false, "stale .staging-* dir swept");
+    assert.equal(fs.existsSync(path.join(currentDir, "marker.txt")), false, "old current replaced");
+    assert.ok(
+      fs.readFileSync(path.join(currentDir, "src", "worker.ts"), "utf8").includes('const PLUGIN_VERSION = "1.3.0";'),
+    );
+
+    // 3) Step-2 rename failure triggers mandatory rollback (.backup -> current) so existing version survives!
+    fs.writeFileSync(path.join(currentDir, "keep-me.txt"), "v1.3.0-good", "utf8");
+    let step = 0;
+    updaterMod.setUpdaterOverridesForTest({
+      pluginBaseDir: baseDir,
+      now: () => fakeNow,
+      sleep: async () => {},
+      renameSync: (from, to) => {
+        // Step 1 (current -> .backup) succeeds; Step 2 (.staging -> current) persistently fails with EBUSY;
+        // Rollback (.backup -> current) succeeds!
+        if (path.basename(from).startsWith(".staging-")) {
+          step += 1;
+          const err = new Error("locked") as Error & { code?: string };
+          err.code = "EBUSY";
+          throw err;
+        }
+        fs.renameSync(from, to);
+      },
+    });
+    await assert.rejects(() => updaterMod.stageAndSwapPluginDir(verifiedV13), /locked/);
+    assert.ok(step >= 1);
+    assert.equal(
+      fs.readFileSync(path.join(currentDir, "keep-me.txt"), "utf8"),
+      "v1.3.0-good",
+      "rollback must restore previous current/ directory intact",
+    );
+    assert.equal(fs.existsSync(lockPath), false, "lock released even after rollback");
+
+    // 4) Symlink at current/ is rejected
+    const symlinkTarget = path.join(tmpRoot, "real-elsewhere");
+    fs.mkdirSync(symlinkTarget, { recursive: true });
+    fs.rmSync(currentDir, { recursive: true, force: true });
+    fs.symlinkSync(symlinkTarget, currentDir);
+    updaterMod.setUpdaterOverridesForTest({
+      pluginBaseDir: baseDir,
+      now: () => fakeNow,
+      sleep: async () => {},
+    });
+    await assert.rejects(() => updaterMod.stageAndSwapPluginDir(verifiedV13), /unsafe_symlink/);
+  } finally {
+    updaterMod.setUpdaterOverridesForTest(null);
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("resolveLocalOrcaCli skips GUI Orca.exe next to resources/app.asar and prefers execPath-relative CLI", () => {
+  const tmpRoot = path.join(os.tmpdir(), `tm-cli-test-${crypto.randomBytes(6).toString("hex")}`);
+  try {
+    // Windows layout: <app>/Orca.exe (GUI alongside resources/app.asar) vs <app>/resources/bin/orca.exe (CLI)
+    const winRoot = path.join(tmpRoot, "win-orca");
+    fs.mkdirSync(path.join(winRoot, "resources", "bin"), { recursive: true });
+    const guiExe = path.join(winRoot, "orca.exe");
+    const cliExe = path.join(winRoot, "resources", "bin", "orca.exe");
+    fs.writeFileSync(guiExe, "gui", "utf8");
+    fs.writeFileSync(path.join(winRoot, "resources", "app.asar"), "asar", "utf8");
+    fs.writeFileSync(cliExe, "cli", "utf8");
+
+    assert.equal(updaterMod.isGuiOrcaBinary(guiExe), true);
+    assert.equal(updaterMod.isGuiOrcaBinary(cliExe), false);
+
+    const resolvedWin = updaterMod.resolveLocalOrcaCli({
+      platform: "win32",
+      cwd: tmpRoot,
+      execPath: guiExe,
+      env: { PATH: winRoot, LOCALAPPDATA: tmpRoot, ProgramFiles: tmpRoot },
+      homedir: tmpRoot,
+    });
+    assert.equal(resolvedWin?.command, cliExe);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed swap, detached reload, and pendingUpdate completion", async () => {
+  const keys = createTestEd25519Keypair();
+  const signedV13 = buildSignedTestBundle(keys.privateKeyPem, { version: "1.3.0", minOrca: "1.5.0" });
+
+  const mock = startMockMatrixServer();
+  mock.setCustomRouteHandler((req, res, reqUrl) => {
+    if (req.method === "GET" && reqUrl.pathname === "/api/downloads/orca-wallet/bundle/1.3.0") {
+      res.writeHead(200, { "content-type": "application/gzip" });
+      res.end(signedV13.gzBytes);
+      return true;
+    }
+    return false;
+  });
+  const origin = await mock.listen();
+
+  const tmpRoot = path.join(os.tmpdir(), `tm-e2e-upd-${crypto.randomBytes(6).toString("hex")}`);
+  const baseDir = path.join(tmpRoot, "orca-wallet-plugin");
+  const currentDir = path.join(baseDir, "current");
+  fs.mkdirSync(currentDir, { recursive: true });
+  fs.writeFileSync(path.join(currentDir, "old.txt"), "v1.2.0", "utf8");
+
+  let hostOrcaVerStdout = "Orca 1.4.300\n";
+  const spawnedKeys: string[] = [];
+  const reloadCallbacks: Array<{ fn: () => void; delayMs: number }> = [];
+
+  try {
+    updaterMod.setUpdaterOverridesForTest({
+      trustedSigningKeys: { [keys.keyId]: keys.publicKeySpkiB64 },
+      updateOrigin: origin,
+      allowLoopbackHttp: true,
+      pluginBaseDir: baseDir,
+      sleep: async () => {},
+    });
+
+    // 1) requiresReconsent blocks automatic download & returns status:"reconsent_required"
+    mock.setUpdateNotice({
+      version: "1.3.0",
+      summary: "新增权限版本",
+      bundleSha256: signedV13.sha256,
+      bundleSize: signedV13.size,
+      signatureKeyId: "k1",
+      signature: signedV13.signature,
+      minOrca: "1.5.0",
+      requiresReconsent: true,
+    });
+
+    const scheduler1 = createFakeScheduler(1_760_000_000_000, 0.5);
+    workerMod.setWorkerRuntimeForTest({
+      ...scheduler1.overrides,
+      runOrcaCliJson: async (args) => {
+        if (args[0] === "--version") return { ok: true, stdout: hostOrcaVerStdout };
+        if (args[1] === "list") {
+          return {
+            ok: true,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                plugins: [
+                  {
+                    pluginKey: "local.wallet",
+                    version: "1.2.0",
+                    isDev: false,
+                    source: { kind: "local-path", reference: currentDir },
+                  },
+                ],
+              },
+            }),
+          };
+        }
+        return { ok: false, stdout: "" };
+      },
+      spawnDetachedOrcaUpdate: (pluginKey) => {
+        spawnedKeys.push(pluginKey);
+        return true;
+      },
+      scheduleDetachedReload: (fn, delayMs) => {
+        reloadCallbacks.push({ fn, delayMs });
+      },
+    });
+
+    const worker1 = await mountWorker(workerMod, {
+      host: mockHost({
+        settings: { apiOrigin: origin },
+        secrets: { "wallet.readToken": mock.token },
+      }),
+    });
+
+    try {
+      await worker1.request("wallet:panelOpened");
+      await waitFor(() => mock.getStats().overviewCalls === 1, "overview fetched");
+
+      // Lazy --version probe detects Orca 1.4.300 < minOrca 1.5.0 -> updateBlockedReason exposed
+      await waitFor(() => {
+        return true;
+      }, "tick");
+      const stBlocked = (await worker1.request("wallet:getState")) as unknown as WalletSummary;
+      assert.ok(
+        (stBlocked.updateBlockedReason ?? "").includes("1.5.0"),
+        `expected updateBlockedReason mentioning 1.5.0, got: ${String(stBlocked.updateBlockedReason)}`,
+      );
+
+      const reconsentRes = (await worker1.request("wallet:applyUpdate")) as unknown as ApplyUpdateResult;
+      assert.equal(reconsentRes.ok, false);
+      assert.equal(reconsentRes.status, "reconsent_required");
+      assert.equal(fs.existsSync(path.join(currentDir, "old.txt")), true, "current/ untouched on reconsent");
+
+      // 2) Clear requiresReconsent -> minOrca 1.5.0 still blocks when host is 1.4.300
+      mock.setUpdateNotice({
+        version: "1.3.0",
+        summary: "COS 一键更新",
+        bundleSha256: signedV13.sha256,
+        bundleSize: signedV13.size,
+        signatureKeyId: "k1",
+        signature: signedV13.signature,
+        minOrca: "1.5.0",
+        requiresReconsent: false,
+      });
+      scheduler1.advance(6_000);
+      await worker1.request("wallet:refresh");
+      const minOrcaRes = (await worker1.request("wallet:applyUpdate")) as unknown as ApplyUpdateResult;
+      assert.equal(minOrcaRes.ok, false);
+      assert.equal(minOrcaRes.status, "orca_upgrade_required");
+      assert.equal(fs.existsSync(path.join(currentDir, "old.txt")), true, "current/ untouched on minOrca block");
+    } finally {
+      await worker1.deactivate();
+      workerMod.setWorkerRuntimeForTest(null);
+    }
+
+    // 3) Compatible host (Orca 1.5.0) -> downloads signed bundle, swaps current/, persists pendingUpdate, schedules detached reload
+    hostOrcaVerStdout = "Orca 1.5.0\n";
+    const scheduler2 = createFakeScheduler(1_760_000_000_000, 0.5);
+    workerMod.setWorkerRuntimeForTest({
+      ...scheduler2.overrides,
+      runOrcaCliJson: async (args) => {
+        if (args[0] === "--version") return { ok: true, stdout: hostOrcaVerStdout };
+        if (args[1] === "list") {
+          return {
+            ok: true,
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                plugins: [
+                  {
+                    pluginKey: "local.wallet",
+                    version: "1.2.0",
+                    isDev: false,
+                    source: { kind: "local-path", reference: currentDir },
+                  },
+                ],
+              },
+            }),
+          };
+        }
+        return { ok: false, stdout: "" };
+      },
+      spawnDetachedOrcaUpdate: (pluginKey) => {
+        spawnedKeys.push(pluginKey);
+        return true;
+      },
+      scheduleDetachedReload: (fn, delayMs) => {
+        reloadCallbacks.push({ fn, delayMs });
+      },
+    });
+
+    const worker2 = await mountWorker(workerMod, {
+      host: mockHost({
+        settings: { apiOrigin: origin },
+        secrets: { "wallet.readToken": mock.token },
+      }),
+    });
+
+    try {
+      await worker2.request("wallet:panelOpened");
+      await waitFor(() => mock.getStats().overviewCalls >= 3, "overview fetched for compatible host");
+
+      // Fire summary poll too so we assert X-Plugin-Version on /summary
+      scheduler2.fireActiveTimer();
+      await waitFor(() => mock.getStats().summaryCalls >= 1, "summary called");
+      assert.equal(mock.getStats().lastSummaryPluginVersion, "1.2.0");
+
+      const applyRes = (await worker2.request("wallet:applyUpdate")) as unknown as ApplyUpdateResult;
+      assert.equal(applyRes.ok, true);
+      assert.equal(applyRes.status, "applying");
+      assert.equal(applyRes.targetVersion, "1.3.0");
+
+      // Second click while applying returns status:"applying" calmly
+      const dupRes = (await worker2.request("wallet:applyUpdate")) as unknown as ApplyUpdateResult;
+      assert.equal(dupRes.ok, true);
+      assert.equal(dupRes.status, "applying");
+
+      // Verify current/ was atomically swapped to v1.3.0
+      assert.equal(fs.existsSync(path.join(currentDir, "old.txt")), false);
+      assert.ok(
+        fs.readFileSync(path.join(currentDir, "src", "worker.ts"), "utf8").includes('const PLUGIN_VERSION = "1.3.0";'),
+      );
+
+      // Verify pendingUpdate persisted in orca.storage BEFORE reload
+      const storedCache = worker2.host.data().storage["wallet.cache.v1"] as {
+        pendingUpdate?: { fromVersion: string; targetVersion: string; startedAtMs: number } | null;
+      };
+      assert.equal(storedCache.pendingUpdate?.fromVersion, "1.2.0");
+      assert.equal(storedCache.pendingUpdate?.targetVersion, "1.3.0");
+
+      // Verify detached reload scheduled after 60ms with hardcoded "local.wallet"
+      assert.equal(reloadCallbacks.length, 1);
+      assert.equal(reloadCallbacks[0]!.delayMs, 60);
+      reloadCallbacks[0]!.fn();
+      assert.deepEqual(spawnedKeys, ["local.wallet"]);
+    } finally {
+      await worker2.deactivate();
+      workerMod.setWorkerRuntimeForTest(null);
+    }
+
+    // 4) Next activate() with pendingUpdate targetVersion <= PLUGIN_VERSION (1.2.0) surfaces justUpdatedVersion once & clears storage
+    const scheduler3 = createFakeScheduler(1_760_000_010_000, 0.5);
+    workerMod.setWorkerRuntimeForTest(scheduler3.overrides);
+    const worker3 = await mountWorker(workerMod, {
+      host: mockHost({
+        settings: { apiOrigin: origin },
+        secrets: { "wallet.readToken": mock.token },
+        storage: {
+          "wallet.cache.v1": {
+            account: { nickname: "UpdatedUser", maskedEmail: "up***@example.com" },
+            balanceYuan: 100,
+            todayYuan: 1,
+            monthYuan: 10,
+            dailyAvgYuan: 1,
+            estDays: 100,
+            level: "normal",
+            models: [],
+            config: null,
+            handoffApiOrigin: null,
+            summaryEtag: null,
+            overviewEtag: null,
+            masked: false,
+            ignoredUpdateVersion: null,
+            snoozedUntilMs: 0,
+            lastOverviewAtMs: 0,
+            lastAlertLevel: "normal",
+            pendingUpdate: {
+              fromVersion: "1.1.2",
+              targetVersion: "1.2.0",
+              startedAtMs: 1_760_000_005_000,
+            },
+          },
+        },
+      }),
+    });
+
+    try {
+      const storedAfterActivate = worker3.host.data().storage["wallet.cache.v1"] as {
+        pendingUpdate?: unknown;
+      };
+      assert.equal(storedAfterActivate.pendingUpdate, null, "pendingUpdate cleared on successful activation");
+
+      const firstOpen = (await worker3.request("wallet:panelOpened")) as unknown as WalletSummary;
+      assert.equal(firstOpen.justUpdatedVersion, "1.2.0", "remounted panel receives justUpdatedVersion once");
+
+      const secondRead = (await worker3.request("wallet:getState")) as unknown as WalletSummary;
+      assert.equal(secondRead.justUpdatedVersion, null, "justUpdatedVersion cleared after panel consumed it");
+    } finally {
+      await worker3.deactivate();
+      workerMod.setWorkerRuntimeForTest(null);
+    }
+  } finally {
+    updaterMod.setUpdaterOverridesForTest(null);
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
     mock.close();
   }
 });
