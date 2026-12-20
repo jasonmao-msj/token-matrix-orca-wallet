@@ -22,7 +22,7 @@ import type {
   WalletSummary,
 } from "./types";
 
-const PLUGIN_VERSION = "1.1.1";
+const PLUGIN_VERSION = "1.1.2";
 const PLUGIN_CLIENT_ID = "orca-wallet";
 const DEFAULT_API_ORIGIN = "https://www.token-matrix.com";
 const DEFAULT_DOWNLOAD_URL = "https://www.token-matrix.com/#download";
@@ -46,8 +46,6 @@ const SLEEP_DRIFT_THRESHOLD_MS = 60_000;
 const SLEEP_RECOVERY_MIN_MS = 3_000;
 const SLEEP_RECOVERY_MAX_MS = 30_000;
 const MANUAL_REFRESH_COOLDOWN_MS = 5_000;
-const SPINNER_INTERVAL_MS = 200;
-const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
 
 export interface PollDelayOptions {
   consecutiveFailures?: number;
@@ -64,8 +62,6 @@ export interface WorkerRuntimeOverrides {
   runOrcaCliJson?: (args: readonly string[]) => Promise<{ ok: boolean; stdout: string }>;
   setPollTimeout?: (fn: () => void, delayMs: number) => unknown;
   clearPollTimeout?: (handle: unknown) => void;
-  setSpinnerInterval?: (fn: () => void, intervalMs: number) => unknown;
-  clearSpinnerInterval?: (handle: unknown) => void;
 }
 
 interface WorkerRuntimeDeps {
@@ -75,8 +71,6 @@ interface WorkerRuntimeDeps {
   runOrcaCliJson: (args: readonly string[]) => Promise<{ ok: boolean; stdout: string }>;
   setPollTimeout: (fn: () => void, delayMs: number) => unknown;
   clearPollTimeout: (handle: unknown) => void;
-  setSpinnerInterval: (fn: () => void, intervalMs: number) => unknown;
-  clearSpinnerInterval: (handle: unknown) => void;
 }
 
 const DEFAULT_RUNTIME_DEPS: WorkerRuntimeDeps = {
@@ -86,8 +80,6 @@ const DEFAULT_RUNTIME_DEPS: WorkerRuntimeDeps = {
   runOrcaCliJson: (args) => runOrcaCliJson(args),
   setPollTimeout: (fn, delayMs) => setTimeout(fn, delayMs),
   clearPollTimeout: (handle) => clearTimeout(handle as number),
-  setSpinnerInterval: (fn, intervalMs) => setInterval(fn, intervalMs),
-  clearSpinnerInterval: (handle) => clearInterval(handle as number),
 };
 
 let runtimeDeps: WorkerRuntimeDeps = { ...DEFAULT_RUNTIME_DEPS };
@@ -104,8 +96,6 @@ export function setWorkerRuntimeForTest(overrides: WorkerRuntimeOverrides | null
     runOrcaCliJson: overrides.runOrcaCliJson ?? DEFAULT_RUNTIME_DEPS.runOrcaCliJson,
     setPollTimeout: overrides.setPollTimeout ?? DEFAULT_RUNTIME_DEPS.setPollTimeout,
     clearPollTimeout: overrides.clearPollTimeout ?? DEFAULT_RUNTIME_DEPS.clearPollTimeout,
-    setSpinnerInterval: overrides.setSpinnerInterval ?? DEFAULT_RUNTIME_DEPS.setSpinnerInterval,
-    clearSpinnerInterval: overrides.clearSpinnerInterval ?? DEFAULT_RUNTIME_DEPS.clearSpinnerInterval,
   };
 }
 
@@ -186,7 +176,7 @@ export function defaultRemoteConfig(apiOrigin: string): RemoteConfig {
   return {
     version: "default",
     labels: {
-      statusPrefix: "可用",
+      statusPrefix: "",
       balanceTitle: "可用余额",
       rechargeCta: "去充值",
       todayLabel: "今日已用",
@@ -310,7 +300,7 @@ export function normalizeRemoteConfig(raw: unknown, apiOrigin: string): RemoteCo
   return {
     version: nonEmptyString(obj.version, base.version, 48),
     labels: {
-      statusPrefix: nonEmptyString(labels.statusPrefix, base.labels.statusPrefix, 16),
+      statusPrefix: typeof labels.statusPrefix === "string" ? labels.statusPrefix.trim().slice(0, 16) : base.labels.statusPrefix,
       balanceTitle: nonEmptyString(labels.balanceTitle, base.labels.balanceTitle, 24),
       rechargeCta: nonEmptyString(labels.rechargeCta, base.labels.rechargeCta, 16),
       todayLabel: nonEmptyString(labels.todayLabel, base.labels.todayLabel, 20),
@@ -700,17 +690,8 @@ function shouldShowUpdate(cache: CachedState, config: RemoteConfig, authStatus: 
 
 let activeAuthSession: PendingAuthSession | null = null;
 let cancelPollTimer: (() => void) | null = null;
-let cancelSpinTimer: (() => void) | null = null;
 let workerDeactivated = false;
 const activeControllers = new Set<AbortController>();
-
-function stopSpinner(): void {
-  if (cancelSpinTimer) {
-    const cancel = cancelSpinTimer;
-    cancelSpinTimer = null;
-    cancel();
-  }
-}
 
 function abortActiveRequests(): void {
   for (const ctrl of activeControllers) {
@@ -745,7 +726,6 @@ function stopPolling(): void {
 export function deactivate(): void {
   workerDeactivated = true;
   stopPolling();
-  stopSpinner();
   abortActiveRequests();
   teardownPendingAuth();
 }
@@ -807,7 +787,6 @@ function runOrcaCliJson(args: readonly string[]): Promise<{ ok: boolean; stdout:
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   workerDeactivated = false;
   stopPolling();
-  stopSpinner();
 
   const saved = await orca.storage.get(STORAGE_STATE_KEY);
   const parsed =
@@ -908,7 +887,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     summary: null,
     overview: null,
   };
-  let spinnerCount = 0;
+  let refreshingCount = 0;
   let refreshing = false;
   let updatingPlugin = false;
   let manualCodeInFlight = false;
@@ -954,9 +933,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     };
   };
 
-  const syncStatusBar = async (summary: WalletSummary, refreshGlyph = "↻"): Promise<void> => {
-    const prefix = summary.config.labels.statusPrefix || "可用";
-
+  const syncStatusBar = async (summary: WalletSummary): Promise<void> => {
     if (summary.authStatus !== "signed_in") {
       await orca.host.call("statusBar.update", {
         id: "tm-balance",
@@ -964,10 +941,6 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         tooltip: "Token Matrix 钱包",
         tone: "neutral",
         visible: true,
-      });
-      await orca.host.call("statusBar.update", {
-        id: "tm-refresh",
-        visible: false,
       });
       return;
     }
@@ -983,18 +956,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     await orca.host.call("statusBar.update", {
       id: "tm-balance",
       text: summary.masked
-        ? `⠶ ${prefix} ****`
-        : `⠶ ${prefix} ${formatStatusBalance(summary.balanceYuan)}`,
+        ? "⠶ ****"
+        : `⠶ ${formatStatusBalance(summary.balanceYuan)}`,
       tooltip: "Token Matrix 钱包",
       tone,
-      visible: true,
-    });
-
-    await orca.host.call("statusBar.update", {
-      id: "tm-refresh",
-      text: refreshGlyph,
-      tooltip: summary.refreshing ? "正在刷新余额…" : "刷新",
-      tone: "neutral",
       visible: true,
     });
   };
@@ -1030,41 +995,21 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
   };
 
-  const beginSpinner = (): void => {
-    spinnerCount += 1;
+  const beginRefreshing = (): void => {
+    refreshingCount += 1;
     refreshing = true;
-    if (cancelSpinTimer) return;
-    let frameIdx = 0;
-    const clearFn = runtimeDeps.clearSpinnerInterval;
-    const handle = runtimeDeps.setSpinnerInterval(() => {
-      if (workerDeactivated || !accessToken || spinnerCount <= 0) {
-        stopSpinner();
-        return;
-      }
-      frameIdx = (frameIdx + 1) % SPINNER_FRAMES.length;
-      void orca.host.call("statusBar.update", {
-        id: "tm-refresh",
-        text: SPINNER_FRAMES[frameIdx],
-        tooltip: "正在刷新余额…",
-        tone: "neutral",
-        visible: true,
-      });
-    }, SPINNER_INTERVAL_MS);
-    cancelSpinTimer = () => clearFn(handle);
   };
 
-  const endSpinner = (): void => {
-    spinnerCount = Math.max(0, spinnerCount - 1);
-    if (spinnerCount === 0) {
-      stopSpinner();
+  const endRefreshing = (): void => {
+    refreshingCount = Math.max(0, refreshingCount - 1);
+    if (refreshingCount === 0) {
       refreshing = false;
     }
   };
 
   const clearAuthLocal = async (errorNotice: string | null = null): Promise<WalletSummary> => {
     stopPolling();
-    spinnerCount = 0;
-    stopSpinner();
+    refreshingCount = 0;
     teardownPendingAuth();
     refreshing = false;
     accessToken = null;
@@ -1161,13 +1106,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const showSpinner = Boolean(options.showSpinner);
     const promise = (async (): Promise<WalletSummary> => {
       if (workerDeactivated) return buildSummary();
-      let spinnerAcquired = false;
+      let refreshingAcquired = false;
       if (showSpinner) {
-        beginSpinner();
-        spinnerAcquired = true;
+        beginRefreshing();
+        refreshingAcquired = true;
         const pendingSummary = buildSummary();
         orca.panels.post("wallet:update", pendingSummary as unknown as JsonValue);
-        await syncStatusBar(pendingSummary, SPINNER_FRAMES[0]);
       }
 
       let signedOutDuringFetch = false;
@@ -1283,9 +1227,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         };
         lastError = null;
         await maybeNotifyBalanceThreshold(nextLevel, cache.balanceYuan);
-        if (spinnerAcquired) {
-          endSpinner();
-          spinnerAcquired = false;
+        if (refreshingAcquired) {
+          endRefreshing();
+          refreshingAcquired = false;
         }
         if (workerDeactivated) return buildSummary();
         emitted = true;
@@ -1307,9 +1251,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         }
         return buildSummary();
       } finally {
-        if (spinnerAcquired) {
-          endSpinner();
-          spinnerAcquired = false;
+        if (refreshingAcquired) {
+          endRefreshing();
+          refreshingAcquired = false;
         }
         if (
           !workerDeactivated &&
@@ -1356,12 +1300,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const tokenAtStart = accessToken;
     const promise = (async (): Promise<WalletSummary> => {
       if (workerDeactivated) return buildSummary();
-      beginSpinner();
-      let spinnerAcquired = true;
+      beginRefreshing();
+      let refreshingAcquired = true;
       const pendingSummary = buildSummary();
       orca.panels.post("wallet:update", pendingSummary as unknown as JsonValue);
-
-      await syncStatusBar(pendingSummary, SPINNER_FRAMES[0]);
 
       let signedOutDuringFetch = false;
       try {
@@ -1484,9 +1426,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
           scheduleNextPoll();
         }
       } finally {
-        if (spinnerAcquired) {
-          endSpinner();
-          spinnerAcquired = false;
+        if (refreshingAcquired) {
+          endRefreshing();
+          refreshingAcquired = false;
         }
       }
 

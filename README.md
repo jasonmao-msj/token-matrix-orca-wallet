@@ -2,7 +2,7 @@
 
 在 Orca 底部状态栏与右侧边栏查看 Token Matrix 可用余额、今日/本月已用金额与本月模型分布（纯金额视图，零 Token 指标）。
 
-- **当前版本**：`1.1.1`（`manifestVersion: 2`，`pluginApi: 1`）
+- **当前版本**：`1.1.2`（`manifestVersion: 2`，`pluginApi: 1`）
 - **宿主版本要求**：`engines.orca >= 1.4.300`
 - **运行模型**：`trusted-worker`（仅申请 4 项最小权限：`storage:own`、`settings:own`、`secrets:own`、`notifications:show`）
 
@@ -13,7 +13,7 @@
 
 ## 特性
 
-- **状态栏常驻**：`tm-balance` 默认中性色展示 `⠶ 可用 ¥186`（大额向下取整，低于 ¥10 精确到分并标黄 `warning`，低于 ¥1 标红 `danger`，优先采纳服务端下发 `level`；开启隐私遮罩时显示 `⠶ 可用 ****` 并保持中性色；余额阈值跃迁时发送桌面通知）+ 紧邻 `tm-refresh`（`↻` 独立刷新按钮）。
+- **状态栏常驻**：`tm-balance` 默认中性色展示 `⠶ ¥186`（大额向下取整，低于 ¥10 精确到分并标黄 `warning`，低于 ¥1 标红 `danger`，优先采纳服务端下发 `level`；开启隐私遮罩时显示 `⠶ ****` 并保持中性色；余额阈值跃迁时发送桌面通知）；手动刷新保留在右侧边栏顶部按钮与命令面板 `wallet.refresh`。
 - **右侧边栏面板**：完全对齐 Orca 扁平暗/亮主题，支持隐私遮罩、本月模型分布自适应滚动与服务端驱动邀请返红包卡片；非 `Asia/Shanghai` 时区在 `/summary` 轻量刷新时保留 `/overview` 返回的本地时区今日已用，避免跨时区跳变。
 - **安全只读授权与账号切换交接（v1.1.1）**：
   - **浏览器 OAuth 2.0 + PKCE（S256）**：发起 `/auth/plugin-authorize`（仅申请 `wallet:read` 只读权限），本地监听 `127.0.0.1:<port>/oauth-callback`（`POST` 换取 `tmo_...` 令牌后 `303` 重定向至无参 `GET /oauth-callback`），凭据存入 `orca.secrets` 系统钥匙串；支持官网无参 `/oauth-callback` 3D 粒子授权码页并在侧栏手动粘贴兜底。
@@ -22,7 +22,7 @@
   1. **冷启动零 `/overview` + 错峰抖动**：冷启动 0ms 渲染本地缓存，延迟 `1.5s–15s` 后拉取轻量 `/summary`（仅新认领安装交接凭据时立即拉取），常态轮询叠加 `±15%` 抖动，侧栏展开时按需拉取 `/overview`。
   2. **跨接口退避联动**：HTTP `429` 严格遵守 `Retry-After`（支持秒数与 HTTP-date、拒绝负值、`5s–1800s` 夹紧 + `0–15%` 正向抖动），`5xx`/网络异常按指数退避（上限 `1800s`，`200`/`304` 立即清零），且 `/summary` 与 `/overview` 退避窗口同步写入 `nextAllowedOverviewAtMs`，防止反复展开侧栏绕过退避。
   3. **空载降频与休眠唤醒保护**：侧栏收起连续 3 次 `304` 起自动阶梯降频（`300s → 600s → 900s` 上限，打开/刷新/余额变动立即恢复）；系统休眠唤醒时钟漂移超 `60s` 自动延迟 `3s–30s` 错峰请求。
-  4. **持久化 ETag 与跨端点 ABA 防护**：`summaryEtag` / `overviewEtag` 独立持久化跨重启命中 `304`，任一端点观测到余额或今日金额变化时自动失效另一端 ETag（并在 `/summary` 变化时重置 `lastOverviewAtMs = 0`）避免 ABA 陈旧余额；手动刷新按 `summary`/`overview` 作用域分别执行 `5s` 防抖，状态栏转圈 IPC 降频至 `200ms`。
+  4. **持久化 ETag 与跨端点 ABA 防护**：`summaryEtag` / `overviewEtag` 独立持久化跨重启命中 `304`，任一端点观测到余额或今日金额变化时自动失效另一端 ETag（并在 `/summary` 变化时重置 `lastOverviewAtMs = 0`）避免 ABA 陈旧余额；手动刷新按 `summary`/`overview` 作用域分别执行 `5s` 防抖。
 - **内置目录更新校验（v1.1.1）**：先通过 `orca plugin list --json` 定位当前 `*.wallet` 实例，执行 `orca plugin update <pluginKey> --json` 后二次调用 `orca plugin list --json` 校验实际版本号确实升级至目标版本；对安装包离线内置的本地目录版本（`local.wallet`），自动引导前往官网下载新版 Token Matrix 安装助手完成更新，彻底避免假更新循环。
 
 ## 命令与设置

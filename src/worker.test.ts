@@ -328,7 +328,6 @@ function createFakeScheduler(initialNowMs = 1_760_000_000_000, initialRng = 0.5)
   let nextId = 1;
   const activeTimers = new Map<number, ScheduledTimerEntry>();
   const scheduledDelays: number[] = [];
-  const spinnerIntervals: number[] = [];
 
   const overrides: workerMod.WorkerRuntimeOverrides = {
     now: () => nowMs,
@@ -346,11 +345,6 @@ function createFakeScheduler(initialNowMs = 1_760_000_000_000, initialRng = 0.5)
         activeTimers.delete(entry.id);
       }
     },
-    setSpinnerInterval: (_fn, intervalMs) => {
-      spinnerIntervals.push(intervalMs);
-      return nextId++;
-    },
-    clearSpinnerInterval: () => {},
   };
 
   return {
@@ -365,7 +359,6 @@ function createFakeScheduler(initialNowMs = 1_760_000_000_000, initialRng = 0.5)
       rngFn = fn;
     },
     scheduledDelays,
-    spinnerIntervals,
     activeTimerCount() {
       return activeTimers.size;
     },
@@ -468,10 +461,10 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
   });
 
   try {
-    // Initially signed out -> status bar shows 未登录, refresh hidden
+    // Initially signed out -> status bar shows 未登录
     const initial = (await worker.request("wallet:getState")) as unknown as WalletSummary;
     assert.equal(initial.authStatus, "signed_out");
-    assert.equal(initial.pluginVersion, "1.1.1");
+    assert.equal(initial.pluginVersion, "1.1.2");
 
     // Start Scheme A browser OAuth -> clean authorize URL with PKCE challenge & loopback redirect_uri
     const started = (await worker.request("wallet:startBrowserAuth")) as unknown as StartAuthResult;
@@ -499,7 +492,7 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
     assert.equal(signedIn.account.nickname, "RealUser");
     assert.equal(signedIn.balanceYuan, 186.4);
     assert.equal(signedIn.models.length, 2);
-    assert.equal(signedIn.updateVisible, true, "remote v1.2.0 > v1.1.1 should surface update notice");
+    assert.equal(signedIn.updateVisible, true, "remote v1.2.0 > v1.1.2 should surface update notice");
 
     // Concurrent wallet:refresh calls settle with refreshing === false and update low-balance tone
     mock.setBalance(6.8);
@@ -516,8 +509,13 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
       tone?: string;
     }>;
     const latestBal = [...sbCalls].reverse().find((c) => c.id === "tm-balance");
-    assert.equal(latestBal?.text, "⠶ 可用 ¥6.80");
+    assert.equal(latestBal?.text, "⠶ ¥6.80");
     assert.equal(latestBal?.tone, "warning");
+    assert.equal(
+      sbCalls.some((c) => c.id === "tm-refresh"),
+      false,
+      "removed tm-refresh status bar item must never receive statusBar.update",
+    );
 
     // Advance past 5s manual refresh cooldown so 401 expiry hits server
     scheduler.advance(5_100);
@@ -626,7 +624,7 @@ test("cold startup renders cached state without calling /overview, jitters /summ
     // Immediate 0ms status bar render from local cache, zero remote calls on activate
     const sbCalls = worker1.host.callsOf("statusBar.update") as Array<{ id?: string; text?: string }>;
     const initialBal = sbCalls.find((c) => c.id === "tm-balance");
-    assert.equal(initialBal?.text, "⠶ 可用 ¥88");
+    assert.equal(initialBal?.text, "⠶ ¥88");
     assert.equal(mock.getStats().overviewCalls, 0, "cold startup must never call /overview");
     assert.equal(mock.getStats().summaryCalls, 0, "cold startup must defer initial /summary with jitter");
     assert.equal(scheduler1.scheduledDelays.length, 1);
@@ -950,7 +948,7 @@ test("summaryEtag and overviewEtag persist across worker restart and send If-Non
   }
 });
 
-test("manual refresh debounces within 5s cooldown per scope and spinner IPC runs at 200ms cadence", async () => {
+test("manual refresh debounces within 5s cooldown per scope and never updates removed tm-refresh item", async () => {
   const mock = startMockMatrixServer();
   const origin = await mock.listen();
   const scheduler = createFakeScheduler(1_760_000_000_000, 0.5);
@@ -964,16 +962,11 @@ test("manual refresh debounces within 5s cooldown per scope and spinner IPC runs
   });
 
   try {
-    // Panel refresh (overview scope) hits server and uses 200ms spinner interval
+    // Panel refresh (overview scope) hits server cleanly without emitting tm-refresh IPC
     const r1 = (await worker.request("wallet:refresh")) as unknown as WalletSummary;
     assert.equal(r1.refreshing, false);
     assert.equal(r1.lastError, null);
     assert.equal(mock.getStats().overviewCalls, 1);
-    assert.ok(scheduler.spinnerIntervals.length >= 1);
-    assert.ok(
-      scheduler.spinnerIntervals.every((ms) => ms === 200),
-      `expected all spinner intervals to be 200ms, got ${JSON.stringify(scheduler.spinnerIntervals)}`,
-    );
 
     // Repeated click within 5s returns current state cleanly without hitting ?refresh=1
     scheduler.advance(2_000);
@@ -987,7 +980,7 @@ test("manual refresh debounces within 5s cooldown per scope and spinner IPC runs
     await worker.request("wallet:refresh");
     assert.equal(mock.getStats().overviewCalls, 2);
 
-    // Hidden panel status-bar refresh uses lightweight summary scope with independent 5s cooldown
+    // Hidden panel command refresh uses lightweight summary scope with independent 5s cooldown
     await worker.request("wallet:panelHidden");
     await worker.command("wallet.refresh");
     assert.equal(mock.getStats().summaryCalls, 1);
@@ -1000,6 +993,13 @@ test("manual refresh debounces within 5s cooldown per scope and spinner IPC runs
     scheduler.advance(4_000);
     await worker.command("wallet.refresh");
     assert.equal(mock.getStats().summaryCalls, 2, "summary manual refresh allowed after 5s");
+
+    const sbCalls = worker.host.callsOf("statusBar.update") as Array<{ id?: string; text?: string }>;
+    assert.equal(
+      sbCalls.some((c) => c.id === "tm-refresh"),
+      false,
+      "statusBar.update must only target tm-balance",
+    );
     assert.deepEqual(worker.refusals, []);
   } finally {
     await worker.deactivate();
@@ -1222,7 +1222,7 @@ test("applyPluginUpdate verifies post-update version via orca plugin list and pr
   const mock = startMockMatrixServer();
   const origin = await mock.listen();
 
-  // Case 1: local.wallet update returns ok:true, but post-update version remains 1.1.1 (< 1.2.0)
+  // Case 1: local.wallet update returns ok:true, but post-update version remains 1.1.2 (< 1.2.0)
   const cliCalls1: string[][] = [];
   const scheduler1 = createFakeScheduler(1_760_000_000_000, 0.5);
   workerMod.setWorkerRuntimeForTest({
@@ -1238,7 +1238,7 @@ test("applyPluginUpdate verifies post-update version via orca plugin list and pr
               plugins: [
                 {
                   pluginKey: "local.wallet",
-                  version: "1.1.1",
+                  version: "1.1.2",
                   isDev: false,
                   source: { kind: "local", reference: "/Users/demo/.token-matrix/orca-wallet-plugin/current" },
                 },
@@ -1278,7 +1278,7 @@ test("applyPluginUpdate verifies post-update version via orca plugin list and pr
     workerMod.setWorkerRuntimeForTest(null);
   }
 
-  // Case 2: git-installed jasonmao-msj.wallet advances from 1.1.1 -> 1.2.0 -> returns ok:true
+  // Case 2: git-installed jasonmao-msj.wallet advances from 1.1.2 -> 1.2.0 -> returns ok:true
   let listCount2 = 0;
   const scheduler2 = createFakeScheduler(1_760_000_000_000, 0.5);
   workerMod.setWorkerRuntimeForTest({
@@ -1294,7 +1294,7 @@ test("applyPluginUpdate verifies post-update version via orca plugin list and pr
               plugins: [
                 {
                   pluginKey: "jasonmao-msj.wallet",
-                  version: listCount2 === 1 ? "1.1.1" : "1.2.0",
+                  version: listCount2 === 1 ? "1.1.2" : "1.2.0",
                   isDev: false,
                   source: { kind: "git" },
                 },
