@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Prepare ambient Orca plugin typings for CI typecheck
+        run: |
+          mkdir -p .orca/types
+          cat <<'EOF' > .orca/types/tsconfig.json
+          {
+            "compilerOptions": {
+              "strict": true,
+              "noEmit": true,
+              "target": "ES2022",
+              "module": "ESNext",
+              "moduleResolution": "Bundler",
+              "lib": ["ES2022", "DOM"]
+            }
+          }
+          EOF
+          cat <<'EOF' > .orca/types/orca-ci.d.ts
+          declare module "orca/host" {
+            export type JsonValue =
+              | string
+              | number
+              | boolean
+              | null
+              | JsonValue[]
+              | { [key: string]: JsonValue };
+            export type Disposable = { dispose(): void };
+          }
+          declare module "orca/worker" {
+            import type { Disposable, JsonValue } from "orca/host";
+            export interface OrcaWorkerApi {
+              log(message: string): void;
+              storage: {
+                get(key: string): Promise<JsonValue | undefined>;
+                set(key: string, value: JsonValue): Promise<void>;
+                delete(key: string): Promise<void>;
+              };
+              settings: {
+                get(key: string): Promise<JsonValue | undefined>;
+                onDidChange(listener: (change: { key: string; value?: JsonValue }) => void): Disposable;
+              };
+              secrets: {
+                get(key: string): Promise<string | undefined>;
+                set(key: string, value: string): Promise<void>;
+                delete(key: string): Promise<void>;
+              };
+              host: {
+                call(method: string, params?: Record<string, JsonValue | undefined>): Promise<JsonValue>;
+              };
+              panels: {
+                post(event: string, payload?: JsonValue): void;
+                handle(
+                  method: string,
+                  handler: (input?: JsonValue) => JsonValue | Promise<JsonValue>,
+                ): Disposable;
+              };
+              commands: {
+                register(id: string, handler: () => void | Promise<void>): Disposable;
+              };
+            }
+          }
+          declare module "orca/testing" {
+            import type { JsonValue } from "orca/host";
+            export interface MockHostOptions {
+              settings?: Record<string, JsonValue>;
+              secrets?: Record<string, string>;
+              storage?: Record<string, JsonValue>;
+            }
+            export interface MockHost {
+              callsOf(method: string): unknown[];
+              data(): {
+                settings: Record<string, JsonValue>;
+                secrets: Record<string, string>;
+                storage: Record<string, JsonValue>;
+              };
+            }
+            export interface MountedWorker {
+              host: MockHost;
+              refusals: unknown[];
+              request(method: string, input?: JsonValue): Promise<JsonValue>;
+              command(id: string): Promise<void>;
+              deactivate(): Promise<void>;
+            }
+            export function mockHost(options?: MockHostOptions): MockHost;
+            export function mountWorker(
+              mod: unknown,
+              options: { host: MockHost },
+            ): Promise<MountedWorker>;
+          }
+          EOF
+
+      - name: TypeScript typecheck
+        run: npx --yes -p typescript tsc --noEmit
+
+      - name: Check panel inline script syntax & manifest version lockstep
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const os = require("node:os");
+            const path = require("node:path");
+            const { execFileSync } = require("node:child_process");
+
+            const manifest = JSON.parse(fs.readFileSync("orca-plugin.json", "utf8"));
+            const workerSrc = fs.readFileSync("src/worker.ts", "utf8");
+            const verMatch = workerSrc.match(/const PLUGIN_VERSION\s*=\s*"([^"]+)"/);
+            if (!verMatch || verMatch[1] !== manifest.version) {
+              throw new Error(`Version mismatch: orca-plugin.json=${manifest.version}, worker.ts=${verMatch?.[1]}`);
+            }
+
+            const html = fs.readFileSync("src/panel.html", "utf8");
+            const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+            if (scripts.length === 0) {
+              throw new Error("Expected at least one inline <script> in src/panel.html");
+            }
+            scripts.forEach((m, idx) => {
+              const tmp = path.join(os.tmpdir(), `panel-script-${idx}.js`);
+              fs.writeFileSync(tmp, m[1], "utf8");
+              try {
+                execFileSync(process.execPath, ["--check", tmp], { stdio: "inherit" });
+              } finally {
+                fs.unlinkSync(tmp);
+              }
+            });
+            console.log(`Verified v${manifest.version} and ${scripts.length} inline script block(s).`);
+          '

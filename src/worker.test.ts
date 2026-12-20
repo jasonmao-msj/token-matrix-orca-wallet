@@ -31,8 +31,15 @@ interface MockResponseOverride {
 }
 
 function startMockMatrixServer() {
-  const activeToken = "tmo_mock_active_token_1234567890abcdef";
+  let activeToken = "tmo_mock_active_token_1234567890abcdef";
+  let accountNickname = "RealUser";
+  let accountEmail = "re***@example.com";
   let balanceYuan = 186.4;
+  let summaryTodayYuan = 12.85;
+  let overviewTodayYuan = 12.85;
+  let summaryLevelOverride: "normal" | "low" | "critical" | null | undefined = undefined;
+  let overviewLevelOverride: "normal" | "low" | "critical" | null | undefined = undefined;
+  let updateDownloadUrl: string | undefined = undefined;
   let pollSec = 300;
   let revokedCount = 0;
   let summaryCalls = 0;
@@ -123,14 +130,22 @@ function startMockMatrixServer() {
           res.end();
           return;
         }
+        const computedSummaryLevel =
+          summaryLevelOverride !== undefined
+            ? summaryLevelOverride
+            : balanceYuan < 1
+              ? "critical"
+              : balanceYuan < 10
+                ? "low"
+                : "normal";
         res.writeHead(200, { "content-type": "application/json", etag });
         res.end(
           JSON.stringify({
             balanceE4: Math.round(balanceYuan * 10_000),
             balanceYuan,
-            todayE4: 128_500,
-            todayYuan: 12.85,
-            level: balanceYuan < 1 ? "critical" : balanceYuan < 10 ? "low" : "normal",
+            todayE4: Math.round(summaryTodayYuan * 10_000),
+            todayYuan: summaryTodayYuan,
+            ...(computedSummaryLevel ? { level: computedSummaryLevel } : {}),
             statusPrefix: "可用",
             pollSec,
             updatedAt: new Date().toISOString(),
@@ -161,21 +176,29 @@ function startMockMatrixServer() {
           return;
         }
         const origin = `http://127.0.0.1:${getServerPort(server)}`;
+        const computedOverviewLevel =
+          overviewLevelOverride !== undefined
+            ? overviewLevelOverride
+            : balanceYuan < 1
+              ? "critical"
+              : balanceYuan < 10
+                ? "low"
+                : "normal";
         res.writeHead(200, { "content-type": "application/json", etag });
         res.end(
           JSON.stringify({
-            account: { nickname: "RealUser", maskedEmail: "re***@example.com" },
+            account: { nickname: accountNickname, maskedEmail: accountEmail },
             timezone: reqUrl.searchParams.get("timezone") || "Asia/Shanghai",
             balanceE4: Math.round(balanceYuan * 10_000),
             balanceYuan,
-            todayE4: 128_500,
-            todayYuan: 12.85,
+            todayE4: Math.round(overviewTodayYuan * 10_000),
+            todayYuan: overviewTodayYuan,
             monthE4: 1_423_000,
             monthYuan: 142.3,
             dailyAvgE4: 128_500,
             dailyAvgYuan: 12.85,
             estDays: Math.floor(balanceYuan / 12.85),
-            level: balanceYuan < 1 ? "critical" : balanceYuan < 10 ? "low" : "normal",
+            ...(computedOverviewLevel ? { level: computedOverviewLevel } : {}),
             models: [
               { id: "claude-opus-4-6", name: "Claude Opus 4.6", family: "claude", spentE4: 582_000, spentYuan: 58.2, sharePct: 65 },
               { id: "gpt-5.4-codex", name: "GPT-5.4 Codex", family: "gpt", spentE4: 314_000, spentYuan: 31.4, sharePct: 35 },
@@ -213,6 +236,7 @@ function startMockMatrixServer() {
               update: {
                 version: "1.2.0",
                 summary: "新增性能优化",
+                ...(updateDownloadUrl ? { downloadUrl: updateDownloadUrl } : {}),
               },
             },
             updatedAt: new Date().toISOString(),
@@ -237,8 +261,30 @@ function startMockMatrixServer() {
       lastIssuedCode = `tm_oa_${crypto.randomBytes(16).toString("base64url")}`;
       return lastIssuedCode;
     },
+    setActiveToken(token: string) {
+      activeToken = token;
+    },
+    setAccount(nickname: string, maskedEmail: string) {
+      accountNickname = nickname;
+      accountEmail = maskedEmail;
+    },
     setBalance(v: number) {
       balanceYuan = v;
+    },
+    setSummaryTodayYuan(v: number) {
+      summaryTodayYuan = v;
+    },
+    setOverviewTodayYuan(v: number) {
+      overviewTodayYuan = v;
+    },
+    setSummaryLevelOverride(level: "normal" | "low" | "critical" | null | undefined) {
+      summaryLevelOverride = level;
+    },
+    setOverviewLevelOverride(level: "normal" | "low" | "critical" | null | undefined) {
+      overviewLevelOverride = level;
+    },
+    setUpdateDownloadUrl(url: string | undefined) {
+      updateDownloadUrl = url;
     },
     setPollSec(v: number) {
       pollSec = v;
@@ -425,7 +471,7 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
     // Initially signed out -> status bar shows 未登录, refresh hidden
     const initial = (await worker.request("wallet:getState")) as unknown as WalletSummary;
     assert.equal(initial.authStatus, "signed_out");
-    assert.equal(initial.pluginVersion, "1.1.0");
+    assert.equal(initial.pluginVersion, "1.1.1");
 
     // Start Scheme A browser OAuth -> clean authorize URL with PKCE challenge & loopback redirect_uri
     const started = (await worker.request("wallet:startBrowserAuth")) as unknown as StartAuthResult;
@@ -453,7 +499,7 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
     assert.equal(signedIn.account.nickname, "RealUser");
     assert.equal(signedIn.balanceYuan, 186.4);
     assert.equal(signedIn.models.length, 2);
-    assert.equal(signedIn.updateVisible, true, "remote v1.2.0 > v1.1.0 should surface update notice");
+    assert.equal(signedIn.updateVisible, true, "remote v1.2.0 > v1.1.1 should surface update notice");
 
     // Concurrent wallet:refresh calls settle with refreshing === false and update low-balance tone
     mock.setBalance(6.8);
@@ -1000,6 +1046,472 @@ test("handlePanelOpened respects 429 Retry-After backoff and rejects negative Re
     await worker.request("wallet:panelOpened");
     await waitFor(() => mock.getStats().overviewCalls === 2, "overview resumes after Retry-After");
     assert.deepEqual(worker.refusals, []);
+  } finally {
+    await worker.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
+    mock.close();
+  }
+});
+
+test("handoff tolerates optional keyFingerprint and startup always inspects/cleans handoff even when signed in", async () => {
+  const mock = startMockMatrixServer();
+  const origin = await mock.listen();
+  const tokenA = "tmo_account_a_token_1234567890abcdef";
+  const tokenB = "tmo_account_b_token_fedcba0987654321";
+  const tmpFile = path.join(os.tmpdir(), `tm-handoff-switch-${crypto.randomBytes(6).toString("hex")}.json`);
+  const prevEnv = process.env.TOKEN_MATRIX_WALLET_HANDOFF_PATH;
+  process.env.TOKEN_MATRIX_WALLET_HANDOFF_PATH = tmpFile;
+
+  try {
+    // 1) keyFingerprint field parsed & tolerated by readInstallerHandoff
+    fs.writeFileSync(
+      tmpFile,
+      JSON.stringify({
+        accessToken: tokenB,
+        apiOrigin: origin,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        keyFingerprint: "sha256:abc12345",
+      }),
+      { encoding: "utf8", mode: 0o600 },
+    );
+    const parsedWithFp = readInstallerHandoff(tmpFile);
+    assert.equal(parsedWithFp?.payload.accessToken, tokenB);
+    assert.equal(parsedWithFp?.payload.keyFingerprint, "sha256:abc12345");
+
+    // 2) Account switch while already signed in as Account A -> replaces secret, wipes cache (preserving masked), deletes file
+    mock.setActiveToken(tokenB);
+    mock.setAccount("AccountB", "bb***@example.com");
+    mock.setBalance(42.5);
+    const scheduler1 = createFakeScheduler(1_760_000_000_000, 0.5);
+    workerMod.setWorkerRuntimeForTest(scheduler1.overrides);
+    const worker1 = await mountWorker(workerMod, {
+      host: mockHost({
+        settings: { apiOrigin: origin },
+        secrets: { "wallet.readToken": tokenA },
+        storage: {
+          "wallet.cache.v1": {
+            account: { nickname: "AccountA", maskedEmail: "aa***@example.com" },
+            balanceYuan: 999.9,
+            todayYuan: 55.5,
+            monthYuan: 888.8,
+            dailyAvgYuan: 30.0,
+            estDays: 33,
+            level: "normal",
+            models: [{ id: "old", name: "OldModel", family: "gpt", spentYuan: 100, sharePct: 100, color: "#3b82f6" }],
+            config: null,
+            handoffApiOrigin: origin,
+            summaryEtag: 'W/"summary-999.9"',
+            overviewEtag: 'W/"overview-999.9"',
+            masked: true,
+            ignoredUpdateVersion: "1.2.0",
+            snoozedUntilMs: 9_999_999_999_999,
+            lastOverviewAtMs: 1_760_000_000_000,
+            lastAlertLevel: "normal",
+          },
+        },
+      }),
+    });
+
+    try {
+      assert.equal(fs.existsSync(tmpFile), false, "handoff file deleted immediately after account switch");
+      assert.equal(worker1.host.data().secrets["wallet.readToken"], tokenB);
+      await waitFor(() => mock.getStats().summaryCalls === 1, "account switch fetches /summary immediately");
+      const switched = (await worker1.request("wallet:getState")) as unknown as WalletSummary;
+      assert.equal(switched.balanceYuan, 42.5);
+      assert.equal(switched.masked, true, "user privacy preference masked preserved");
+      assert.equal(switched.account.nickname, "", "old AccountA identity wiped before new /overview");
+      assert.equal(switched.models.length, 0, "old AccountA models wiped before new /overview");
+      assert.equal(switched.monthYuan, 0, "old AccountA monthYuan wiped before new /overview");
+      const persisted = worker1.host.data().storage["wallet.cache.v1"] as {
+        overviewEtag?: string | null;
+        lastOverviewAtMs?: number;
+      };
+      assert.equal(persisted.overviewEtag, null);
+      assert.equal(persisted.lastOverviewAtMs, 0);
+    } finally {
+      await worker1.deactivate();
+      workerMod.setWorkerRuntimeForTest(null);
+    }
+
+    // 3) Same token handoff while already signed in -> keeps existing cache, STILL deletes file immediately
+    fs.writeFileSync(
+      tmpFile,
+      JSON.stringify({
+        accessToken: tokenB,
+        apiOrigin: origin,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+      { encoding: "utf8", mode: 0o600 },
+    );
+    const scheduler2 = createFakeScheduler(1_760_000_000_000, 0.5);
+    workerMod.setWorkerRuntimeForTest(scheduler2.overrides);
+    const worker2 = await mountWorker(workerMod, {
+      host: mockHost({
+        settings: { apiOrigin: origin },
+        secrets: { "wallet.readToken": tokenB },
+        storage: {
+          "wallet.cache.v1": {
+            account: { nickname: "AccountB", maskedEmail: "bb***@example.com" },
+            balanceYuan: 42.5,
+            todayYuan: 12.85,
+            monthYuan: 142.3,
+            dailyAvgYuan: 12.85,
+            estDays: 3,
+            level: "normal",
+            models: [],
+            config: null,
+            handoffApiOrigin: origin,
+            summaryEtag: 'W/"summary-42.5"',
+            overviewEtag: 'W/"overview-42.5"',
+            masked: false,
+            ignoredUpdateVersion: null,
+            snoozedUntilMs: 0,
+            lastOverviewAtMs: 1_760_000_000_000,
+            lastAlertLevel: "normal",
+          },
+        },
+      }),
+    });
+    try {
+      assert.equal(fs.existsSync(tmpFile), false, "same-token handoff still deleted from disk");
+      const state = (await worker2.request("wallet:getState")) as unknown as WalletSummary;
+      assert.equal(state.account.nickname, "AccountB");
+      assert.equal(mock.getStats().summaryCalls, 1, "same-token handoff does not bypass startup jitter");
+    } finally {
+      await worker2.deactivate();
+      workerMod.setWorkerRuntimeForTest(null);
+    }
+
+    // 4) Cross-origin handoff while already signed in -> does NOT overwrite secret, STILL deletes file immediately
+    fs.writeFileSync(
+      tmpFile,
+      JSON.stringify({
+        accessToken: tokenA,
+        apiOrigin: "https://other.token-matrix.example",
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+      { encoding: "utf8", mode: 0o600 },
+    );
+    const scheduler3 = createFakeScheduler(1_760_000_000_000, 0.5);
+    workerMod.setWorkerRuntimeForTest(scheduler3.overrides);
+    const worker3 = await mountWorker(workerMod, {
+      host: mockHost({
+        settings: { apiOrigin: origin },
+        secrets: { "wallet.readToken": tokenB },
+      }),
+    });
+    try {
+      assert.equal(fs.existsSync(tmpFile), false, "cross-origin handoff deleted from disk");
+      assert.equal(worker3.host.data().secrets["wallet.readToken"], tokenB, "cross-origin handoff must not overwrite token");
+    } finally {
+      await worker3.deactivate();
+      workerMod.setWorkerRuntimeForTest(null);
+    }
+  } finally {
+    if (prevEnv === undefined) {
+      delete process.env.TOKEN_MATRIX_WALLET_HANDOFF_PATH;
+    } else {
+      process.env.TOKEN_MATRIX_WALLET_HANDOFF_PATH = prevEnv;
+    }
+    if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    mock.close();
+  }
+});
+
+test("applyPluginUpdate verifies post-update version via orca plugin list and prevents local.wallet fake-update loop", async () => {
+  const mock = startMockMatrixServer();
+  const origin = await mock.listen();
+
+  // Case 1: local.wallet update returns ok:true, but post-update version remains 1.1.1 (< 1.2.0)
+  const cliCalls1: string[][] = [];
+  const scheduler1 = createFakeScheduler(1_760_000_000_000, 0.5);
+  workerMod.setWorkerRuntimeForTest({
+    ...scheduler1.overrides,
+    runOrcaCliJson: async (args) => {
+      cliCalls1.push([...args]);
+      if (args[1] === "list") {
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              plugins: [
+                {
+                  pluginKey: "local.wallet",
+                  version: "1.1.1",
+                  isDev: false,
+                  source: { kind: "local", reference: "/Users/demo/.token-matrix/orca-wallet-plugin/current" },
+                },
+              ],
+            },
+          }),
+        };
+      }
+      if (args[1] === "update" && args[2] === "local.wallet") {
+        return { ok: true, stdout: JSON.stringify({ ok: true }) };
+      }
+      return { ok: false, stdout: "" };
+    },
+  });
+
+  const worker1 = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: origin },
+      secrets: { "wallet.readToken": mock.token },
+    }),
+  });
+  try {
+    await worker1.request("wallet:panelOpened");
+    await waitFor(() => mock.getStats().overviewCalls === 1, "overview loads remote update notice");
+
+    const res = (await worker1.request("wallet:applyUpdate")) as unknown as {
+      ok: boolean;
+      fallbackUrl?: string;
+      message?: string;
+    };
+    assert.equal(res.ok, false, "must NOT report success when local.wallet version did not advance");
+    assert.equal(res.fallbackUrl, "https://www.token-matrix.com/#download");
+    assert.equal(res.message, "当前为安装包内置版本，请更新 Token Matrix 安装助手获取最新版钱包插件");
+    assert.equal(cliCalls1.filter((c) => c[1] === "list").length, 2, "must re-query plugin list after update");
+  } finally {
+    await worker1.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
+  }
+
+  // Case 2: git-installed jasonmao-msj.wallet advances from 1.1.1 -> 1.2.0 -> returns ok:true
+  let listCount2 = 0;
+  const scheduler2 = createFakeScheduler(1_760_000_000_000, 0.5);
+  workerMod.setWorkerRuntimeForTest({
+    ...scheduler2.overrides,
+    runOrcaCliJson: async (args) => {
+      if (args[1] === "list") {
+        listCount2 += 1;
+        return {
+          ok: true,
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              plugins: [
+                {
+                  pluginKey: "jasonmao-msj.wallet",
+                  version: listCount2 === 1 ? "1.1.1" : "1.2.0",
+                  isDev: false,
+                  source: { kind: "git" },
+                },
+              ],
+            },
+          }),
+        };
+      }
+      if (args[1] === "update" && args[2] === "jasonmao-msj.wallet") {
+        return { ok: true, stdout: JSON.stringify({ ok: true }) };
+      }
+      return { ok: false, stdout: "" };
+    },
+  });
+
+  const worker2 = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: origin },
+      secrets: { "wallet.readToken": mock.token },
+    }),
+  });
+  try {
+    await worker2.request("wallet:panelOpened");
+    await waitFor(() => mock.getStats().overviewCalls === 2, "overview loads update notice for git plugin");
+
+    const res = (await worker2.request("wallet:applyUpdate")) as unknown as {
+      ok: boolean;
+      updated?: boolean;
+      message?: string;
+    };
+    assert.equal(res.ok, true);
+    assert.equal(res.updated, true);
+    assert.equal(res.message, "已更新至 v1.2.0");
+    assert.equal(listCount2, 2);
+  } finally {
+    await worker2.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
+    mock.close();
+  }
+});
+
+test("/summary and /overview cross-invalidate each other's ETag on balance/today change (ABA safe)", async () => {
+  const mock = startMockMatrixServer();
+  const origin = await mock.listen();
+  const scheduler = createFakeScheduler(1_760_000_000_000, 0.5);
+  workerMod.setWorkerRuntimeForTest({
+    ...scheduler.overrides,
+    getTimezone: () => "Asia/Shanghai",
+  });
+
+  const worker = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: origin },
+      secrets: { "wallet.readToken": mock.token },
+    }),
+  });
+
+  try {
+    // 1) Populate both summaryEtag & overviewEtag at balance 186.4
+    const c1 = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c1, "initial summary");
+    await worker.request("wallet:panelOpened");
+    await waitFor(() => mock.getStats().overviewCalls === 1, "initial overview");
+    await worker.request("wallet:panelHidden");
+
+    const beforeChange = worker.host.data().storage["wallet.cache.v1"] as {
+      summaryEtag: string | null;
+      overviewEtag: string | null;
+      lastOverviewAtMs: number;
+    };
+    assert.equal(beforeChange.summaryEtag, 'W/"summary-186.4"');
+    assert.equal(beforeChange.overviewEtag, 'W/"overview-186.4"');
+    assert.ok(beforeChange.lastOverviewAtMs > 0);
+
+    // 2) Balance changes on /summary 200 -> clears overviewEtag & resets lastOverviewAtMs = 0
+    mock.setBalance(150.0);
+    const c2 = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c2, "summary sees balance 150");
+    const afterSummary = worker.host.data().storage["wallet.cache.v1"] as {
+      overviewEtag: string | null;
+      lastOverviewAtMs: number;
+    };
+    assert.equal(afterSummary.overviewEtag, null, "summary change must clear overviewEtag");
+    assert.equal(afterSummary.lastOverviewAtMs, 0, "summary change must reset lastOverviewAtMs");
+
+    // Even if balance returns to 186.4 (ABA), opening panel must immediately fetch /overview with NO stale ETag!
+    mock.setBalance(186.4);
+    await worker.request("wallet:panelOpened");
+    await waitFor(() => mock.getStats().overviewCalls === 2, "panelOpened immediately refetches /overview");
+    assert.equal(mock.getStats().lastOverviewIfNoneMatch, null, "overview must not send cleared stale ETag");
+
+    // 3) Since /overview returned 186.4 (changed from cached 150.0), summaryEtag must be cleared!
+    const afterOverview = worker.host.data().storage["wallet.cache.v1"] as {
+      summaryEtag: string | null;
+    };
+    assert.equal(afterOverview.summaryEtag, null, "overview balance change must clear summaryEtag");
+
+    // Next /summary poll must NOT send stale W/"summary-150"
+    const c3 = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c3, "next summary without stale ETag");
+    assert.equal(mock.getStats().lastSummaryIfNoneMatch, null);
+  } finally {
+    await worker.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
+    mock.close();
+  }
+});
+
+test("fetchSummaryRemote 429 and 503 backoff blocks wallet:panelOpened from bypassing server backoff", async () => {
+  const mock = startMockMatrixServer();
+  const origin = await mock.listen();
+  const scheduler = createFakeScheduler(1_760_000_000_000, 0.0);
+  workerMod.setWorkerRuntimeForTest(scheduler.overrides);
+
+  const worker = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: origin },
+      secrets: { "wallet.readToken": mock.token },
+    }),
+  });
+
+  try {
+    // 1) /summary returns 429 Retry-After: 120 -> panelOpened must be gated for 120s
+    mock.queueSummaryOverrides({ status: 429, retryAfter: "120" });
+    const c1 = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c1, "summary 429 schedules backoff");
+    assert.equal(mock.getStats().summaryCalls, 1);
+
+    scheduler.advance(30_000);
+    await worker.request("wallet:panelOpened");
+    assert.equal(mock.getStats().overviewCalls, 0, "panelOpened must honor summary 429 Retry-After backoff");
+
+    // Past 120s deadline -> panelOpened resumes /overview
+    scheduler.advance(95_000);
+    await worker.request("wallet:panelOpened");
+    await waitFor(() => mock.getStats().overviewCalls === 1, "overview resumes after summary 429 deadline");
+
+    // 2) /summary returns 503 -> exponential backoff blocks subsequent panelOpened even when overview cache expires
+    await worker.request("wallet:panelHidden");
+    mock.queueSummaryOverrides({ status: 503 });
+    const c2 = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c2, "summary 503 schedules backoff");
+
+    // Advance 60s (past overviewCacheSec? no, advance 310s so overview TTL expired, still inside 503 backoff 300*2*0.85=510s)
+    scheduler.advance(310_000);
+    await worker.request("wallet:panelOpened");
+    assert.equal(mock.getStats().overviewCalls, 1, "panelOpened must honor summary 503 exponential backoff");
+  } finally {
+    await worker.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
+    mock.close();
+  }
+});
+
+test("non-Asia/Shanghai timezone preserves overview todayYuan during /summary refresh and honors server data.level", async () => {
+  const mock = startMockMatrixServer();
+  const origin = await mock.listen();
+  const scheduler = createFakeScheduler(1_760_000_000_000, 0.5);
+  workerMod.setWorkerRuntimeForTest({
+    ...scheduler.overrides,
+    getTimezone: () => "America/Los_Angeles",
+  });
+
+  const worker = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: origin },
+      secrets: { "wallet.readToken": mock.token },
+    }),
+  });
+
+  try {
+    // /overview returns local-TZ todayYuan=2.35 and server-provided level="low" despite balance=50 (> local threshold 10)
+    mock.setBalance(50.0);
+    mock.setOverviewTodayYuan(2.35);
+    mock.setOverviewLevelOverride("low");
+    await worker.request("wallet:panelOpened");
+    await waitFor(() => mock.getStats().overviewCalls === 1, "LA overview fetched");
+
+    const afterOv = (await worker.request("wallet:getState")) as unknown as WalletSummary;
+    assert.equal(afterOv.balanceYuan, 50.0);
+    assert.equal(afterOv.todayYuan, 2.35);
+    assert.equal(afterOv.level, "low", "must prefer server-provided data.level over local thresholds");
+    const sb1 = [...(worker.host.callsOf("statusBar.update") as Array<{ id?: string; tone?: string }>)].reverse().find(
+      (c) => c.id === "tm-balance",
+    );
+    assert.equal(sb1?.tone, "warning");
+
+    // Background /summary returns Beijing-day todayYuan=19.99, updated balance=48, server level="critical"
+    mock.setBalance(48.0);
+    mock.setSummaryTodayYuan(19.99);
+    mock.setSummaryLevelOverride("critical");
+    const c1 = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c1, "LA summary fetched");
+
+    const afterSum = (await worker.request("wallet:getState")) as unknown as WalletSummary;
+    assert.equal(afterSum.balanceYuan, 48.0, "balanceYuan updates from /summary");
+    assert.equal(afterSum.todayYuan, 2.35, "non-Asia/Shanghai must NOT overwrite overview todayYuan with /summary Beijing todayYuan");
+    assert.equal(afterSum.level, "critical", "must prefer server-provided data.level from /summary");
+    const sb2 = [...(worker.host.callsOf("statusBar.update") as Array<{ id?: string; tone?: string }>)].reverse().find(
+      (c) => c.id === "tm-balance",
+    );
+    assert.equal(sb2?.tone, "danger");
+
+    // When server omits level (null/undefined), client falls back to local threshold calculation
+    mock.setBalance(5.0);
+    mock.setSummaryLevelOverride(null);
+    const c2 = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c2, "summary without level falls back locally");
+    const afterFallback = (await worker.request("wallet:getState")) as unknown as WalletSummary;
+    assert.equal(afterFallback.level, "low", "omitted data.level falls back to local thresholds");
   } finally {
     await worker.deactivate();
     workerMod.setWorkerRuntimeForTest(null);
