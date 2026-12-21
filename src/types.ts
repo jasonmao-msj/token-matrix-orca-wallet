@@ -74,6 +74,7 @@ export interface WalletSummary {
   authStatus: AuthStatus;
   authFlow: AuthFlowState;
   authUrl: string | null;
+  authCodeUrl?: string | null;
   account: AccountIdentity;
   balanceYuan: number;
   todayYuan: number;

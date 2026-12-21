@@ -491,7 +491,7 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
     // Initially signed out -> status bar shows 未登录
     const initial = (await worker.request("wallet:getState")) as unknown as WalletSummary;
     assert.equal(initial.authStatus, "signed_out");
-    assert.equal(initial.pluginVersion, "1.2.0");
+    assert.equal(initial.pluginVersion, "1.2.1");
 
     // Start Scheme A browser OAuth -> clean authorize URL with PKCE challenge & loopback redirect_uri
     const started = (await worker.request("wallet:startBrowserAuth")) as unknown as StartAuthResult;
@@ -519,8 +519,8 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
     assert.equal(signedIn.account.nickname, "RealUser");
     assert.equal(signedIn.balanceYuan, 186.4);
     assert.equal(signedIn.models.length, 2);
-    assert.equal(signedIn.updateVisible, true, "remote v1.3.0 > v1.2.0 should surface update notice");
-    assert.equal(mock.getStats().lastOverviewPluginVersion, "1.2.0");
+    assert.equal(signedIn.updateVisible, true, "remote v1.3.0 > v1.2.1 should surface update notice");
+    assert.equal(mock.getStats().lastOverviewPluginVersion, "1.2.1");
 
     // Concurrent wallet:refresh calls settle with refreshing === false and update low-balance tone
     mock.setBalance(6.8);
@@ -2438,7 +2438,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       // Fire summary poll too so we assert X-Plugin-Version on /summary
       scheduler2.fireActiveTimer();
       await waitFor(() => mock.getStats().summaryCalls >= 1, "summary called");
-      assert.equal(mock.getStats().lastSummaryPluginVersion, "1.2.0");
+      assert.equal(mock.getStats().lastSummaryPluginVersion, "1.2.1");
 
       const applyRes = (await worker2.request("wallet:applyUpdate")) as unknown as ApplyUpdateResult;
       assert.equal(applyRes.ok, true);
@@ -2460,7 +2460,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       const storedCache = worker2.host.data().storage["wallet.cache.v1"] as {
         pendingUpdate?: { fromVersion: string; targetVersion: string; startedAtMs: number } | null;
       };
-      assert.equal(storedCache.pendingUpdate?.fromVersion, "1.2.0");
+      assert.equal(storedCache.pendingUpdate?.fromVersion, "1.2.1");
       assert.equal(storedCache.pendingUpdate?.targetVersion, "1.3.0");
 
       // Verify detached reload scheduled after 60ms with hardcoded "local.wallet"
@@ -2473,7 +2473,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       workerMod.setWorkerRuntimeForTest(null);
     }
 
-    // 4) Next activate() with pendingUpdate targetVersion <= PLUGIN_VERSION (1.2.0) surfaces justUpdatedVersion once & clears storage
+    // 4) Next activate() with pendingUpdate targetVersion <= PLUGIN_VERSION (1.2.1) surfaces justUpdatedVersion once & clears storage
     const scheduler3 = createFakeScheduler(1_760_000_010_000, 0.5);
     workerMod.setWorkerRuntimeForTest(scheduler3.overrides);
     const worker3 = await mountWorker(workerMod, {
@@ -2500,8 +2500,8 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
             lastOverviewAtMs: 0,
             lastAlertLevel: "normal",
             pendingUpdate: {
-              fromVersion: "1.1.2",
-              targetVersion: "1.2.0",
+              fromVersion: "1.2.0",
+              targetVersion: "1.2.1",
               startedAtMs: 1_760_000_005_000,
             },
           },
@@ -2516,7 +2516,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       assert.equal(storedAfterActivate.pendingUpdate, null, "pendingUpdate cleared on successful activation");
 
       const firstOpen = (await worker3.request("wallet:panelOpened")) as unknown as WalletSummary;
-      assert.equal(firstOpen.justUpdatedVersion, "1.2.0", "remounted panel receives justUpdatedVersion once");
+      assert.equal(firstOpen.justUpdatedVersion, "1.2.1", "remounted panel receives justUpdatedVersion once");
 
       const secondRead = (await worker3.request("wallet:getState")) as unknown as WalletSummary;
       assert.equal(secondRead.justUpdatedVersion, null, "justUpdatedVersion cleared after panel consumed it");
@@ -2527,6 +2527,117 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
   } finally {
     updaterMod.setUpdaterOverridesForTest(null);
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+    mock.close();
+  }
+});
+
+test("in-place account switch keeps old session on cancel, revokes old token and resets cache on success, and supports wallet:signOut", async () => {
+  const mock = startMockMatrixServer();
+  const origin = await mock.listen();
+  const tokenA = "tmo_account_a_initial_1234567890123456";
+  const tokenB = "tmo_account_b_switched_123456789012345";
+  mock.setActiveToken(tokenA);
+  mock.setAccount("AccountA", "al***@example.test");
+  mock.setBalance(12.0);
+  mock.setUpdateNotice(null);
+
+  const revokedTokens: string[] = [];
+  let resolveFirstRevoke: ((tok: string) => void) | null = null;
+  const firstRevokeDone = new Promise<string>((resolve) => {
+    resolveFirstRevoke = resolve;
+  });
+
+  mock.setCustomRouteHandler((req, res, reqUrl) => {
+    if ((req.method || "").toUpperCase() === "POST" && reqUrl.pathname === "/api/plugin/oauth/revoke") {
+      const auth = String(readRequestHeaders(req).authorization || "");
+      const token = auth.replace(/^Bearer\s+/i, "");
+      revokedTokens.push(token);
+      if (token === tokenA && resolveFirstRevoke) {
+        resolveFirstRevoke(token);
+        resolveFirstRevoke = null;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ revoked: true }));
+      return true;
+    }
+    return false;
+  });
+
+  const scheduler = createFakeScheduler(1_760_000_000_000, 0.5);
+  workerMod.setWorkerRuntimeForTest(scheduler.overrides);
+  const worker = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: origin },
+      secrets: { "wallet.readToken": tokenA },
+    }),
+  });
+
+  try {
+    const opened = (await worker.request("wallet:refresh")) as unknown as WalletSummary;
+    assert.equal(opened.authStatus, "signed_in");
+    assert.equal(opened.authFlow, "idle");
+    assert.equal(opened.account.nickname, "AccountA");
+
+    // 1. Start in-place account switch, then cancel -> original session stays completely intact
+    const started1 = (await worker.request("wallet:startBrowserAuth")) as unknown as StartAuthResult;
+    assert.equal(started1.ok, true);
+    const waiting1 = (await worker.request("wallet:getState")) as unknown as WalletSummary;
+    assert.equal(waiting1.authStatus, "signed_in", "must stay signed in while switching");
+    assert.equal(waiting1.authFlow, "waiting");
+    assert.equal(waiting1.account.nickname, "AccountA");
+    assert.ok(waiting1.authUrl && waiting1.authUrl.includes("redirect_uri="));
+    assert.ok(waiting1.authCodeUrl && !waiting1.authCodeUrl.includes("redirect_uri="));
+
+    const cancelled = (await worker.request("wallet:cancelBrowserAuth")) as unknown as WalletSummary;
+    assert.equal(cancelled.authStatus, "signed_in");
+    assert.equal(cancelled.authFlow, "idle");
+    assert.equal(cancelled.account.nickname, "AccountA");
+    assert.equal(revokedTokens.length, 0, "cancelling switch must never revoke current token");
+
+    // 2. Start switch again and complete OAuth loopback for AccountB
+    const started2 = (await worker.request("wallet:startBrowserAuth")) as unknown as StartAuthResult;
+    assert.equal(started2.ok, true);
+    const authUrl = new URL(started2.authorizeUrl!);
+    const redirectUri = authUrl.searchParams.get("redirect_uri")!;
+    const state = authUrl.searchParams.get("state")!;
+    const challenge = authUrl.searchParams.get("code_challenge")!;
+    const issuedCode = mock.issueCode(challenge);
+
+    mock.setActiveToken(tokenB);
+    mock.setAccount("AccountB", "bo***@example.test");
+    mock.setBalance(88.5);
+
+    const cbRes = await fetch(redirectUri, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ state, code: issuedCode }),
+      redirect: "manual",
+    });
+    assert.equal(cbRes.status, 303);
+
+    const switched = (await worker.request("wallet:getState")) as unknown as WalletSummary;
+    assert.equal(switched.authStatus, "signed_in");
+    assert.equal(switched.authFlow, "idle");
+    assert.equal(switched.account.nickname, "AccountB");
+    assert.equal(switched.balanceYuan, 88.5);
+    assert.equal(switched.level, "normal");
+    assert.equal(
+      await firstRevokeDone,
+      tokenA,
+      "previous account token must be revoked after atomic account switch",
+    );
+
+    // 3. Panel wallet:signOut clears auth and revokes AccountB token
+    const signedOut = (await worker.request("wallet:signOut")) as unknown as WalletSummary;
+    assert.equal(signedOut.authStatus, "signed_out");
+    assert.equal(signedOut.authFlow, "idle");
+    assert.ok(
+      revokedTokens.includes(tokenB),
+      "wallet:signOut must revoke active token",
+    );
+  } finally {
+    await worker.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
     mock.close();
   }
 });

@@ -2,7 +2,7 @@
 
 在 Orca 底部状态栏与右侧边栏查看 Token Matrix 可用余额、今日/本月已用金额与本月模型分布（纯金额视图，零 Token 指标）。
 
-- **当前版本**：`1.2.0`（`manifestVersion: 2`，`pluginApi: 1`）
+- **当前版本**：`1.2.1`（`manifestVersion: 2`，`pluginApi: 1`）
 - **宿主版本要求**：`engines.orca >= 1.4.300`
 - **运行模型**：`trusted-worker`（仅申请 4 项最小权限：`storage:own`、`settings:own`、`secrets:own`、`notifications:show`）
 
@@ -14,7 +14,7 @@
 ## 特性
 
 - **状态栏常驻**：`tm-balance` 默认中性色展示 `⠶ ¥186`（大额向下取整，低于 ¥10 精确到分并标黄 `warning`，低于 ¥1 标红 `danger`，优先采纳服务端下发 `level`；开启隐私遮罩时显示 `⠶ ****` 并保持中性色；余额阈值跃迁时发送桌面通知）；手动刷新保留在右侧边栏顶部按钮与命令面板 `wallet.refresh`。
-- **右侧边栏面板**：完全对齐 Orca 扁平暗/亮主题，支持隐私遮罩、本月模型分布自适应滚动与服务端驱动邀请返红包卡片；非 `Asia/Shanghai` 时区在 `/summary` 轻量刷新时保留 `/overview` 返回的本地时区今日已用，避免跨时区跳变。
+- **右侧边栏面板**：完全对齐 Orca 扁平暗/亮主题，支持顶部账号行下拉「切换账号 / 退出登录」（无损原位切换条支持重开、复制链接、授权码兜底与取消保活，切号成功原子清缓存并静默吊销旧令牌）、隐私遮罩、本月模型分布自适应滚动与服务端驱动邀请返红包卡片；非 `Asia/Shanghai` 时区在 `/summary` 轻量刷新时保留 `/overview` 返回的本地时区今日已用，避免跨时区跳变。
 - **安全只读授权与账号切换交接（v1.1.1）**：
   - **浏览器 OAuth 2.0 + PKCE（S256）**：发起 `/auth/plugin-authorize`（仅申请 `wallet:read` 只读权限），本地监听 `127.0.0.1:<port>/oauth-callback`（`POST` 换取 `tmo_...` 令牌后 `303` 重定向至无参 `GET /oauth-callback`），凭据存入 `orca.secrets` 系统钥匙串；支持官网无参 `/oauth-callback` 3D 粒子授权码页并在侧栏手动粘贴兜底。
   - **一次性零登录交接与切号清理**：启动时始终检查并清理 `matrix-setup` 写入的一次性中转文件（默认 `~/.token-matrix/orca-wallet-handoff.json`，支持 `TOKEN_MATRIX_WALLET_HANDOFF_PATH` 覆盖与可选 `keyFingerprint` 字段）：有效凭据在确认写入 `orca.secrets` 后立即删除磁盘文件；同源切换账号会覆写钥匙串凭据、彻底清空旧账号缓存（仅保留隐私遮罩偏好）并立即拉取 `/summary`；同令牌、跨源、过期或非法文件也会立即删除，杜绝明文凭据残留磁盘。

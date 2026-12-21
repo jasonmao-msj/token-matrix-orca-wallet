@@ -34,7 +34,7 @@ import {
   stageAndSwapPluginDir,
 } from "./updater";
 
-const PLUGIN_VERSION = "1.2.0";
+const PLUGIN_VERSION = "1.2.1";
 const PENDING_UPDATE_TTL_MS = 5 * 60 * 1000;
 const APPLYING_UPDATE_FALLBACK_RESET_MS = 20_000;
 const DETACHED_RELOAD_DELAY_MS = 60;
@@ -193,6 +193,7 @@ interface PendingAuthSession {
   codeChallenge: string;
   redirectUri: string;
   authorizeUrl: string;
+  codeOnlyUrl: string;
   consumed: boolean;
   outcome: { ok: boolean; message: string } | null;
   server: Server;
@@ -963,6 +964,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     activeAuthSession && !activeAuthSession.consumed ? "waiting" : "idle";
   const currentAuthUrl = (): string | null =>
     activeAuthSession && !activeAuthSession.consumed ? activeAuthSession.authorizeUrl : null;
+  const currentAuthCodeUrl = (): string | null =>
+    activeAuthSession && !activeAuthSession.consumed ? activeAuthSession.codeOnlyUrl : null;
   const currentConfig = (): RemoteConfig =>
     cache.config ? normalizeRemoteConfig(cache.config, apiOrigin) : defaultRemoteConfig(apiOrigin);
 
@@ -988,8 +991,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       pluginVersion: PLUGIN_VERSION,
       apiOrigin,
       authStatus,
-      authFlow: authStatus === "signed_out" ? currentAuthFlow() : "idle",
-      authUrl: authStatus === "signed_out" ? currentAuthUrl() : null,
+      authFlow: currentAuthFlow(),
+      authUrl: currentAuthUrl(),
+      authCodeUrl: currentAuthCodeUrl(),
       account: {
         nickname: cache.account.nickname,
         maskedEmail: maskEmail(cache.account.maskedEmail),
@@ -1623,14 +1627,36 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       if (!res.ok || typeof body.accessToken !== "string" || !body.accessToken.startsWith("tmo_")) {
         return { ok: false, error: body.message || "授权码无效或已过期，请重新登录" };
       }
+      const previousToken = accessToken;
+      const isAccountSwitch = Boolean(previousToken && previousToken !== body.accessToken);
       await orca.secrets.set(SECRET_TOKEN_KEY, body.accessToken);
       accessToken = body.accessToken;
+      // Drop any in-flight fetches tied to the previous account before fetching fresh data.
+      inflightSummary = null;
+      inflightOverview = null;
       consecutiveFailures = 0;
       pendingRetryAfterMs = null;
       nextAllowedOverviewAtMs = 0;
       consecutiveUnchanged304 = 0;
       lastManualRefreshCompletedAt = { summary: null, overview: null };
-      cache = { ...cache, summaryEtag: null, overviewEtag: null };
+      if (isAccountSwitch) {
+        cache = {
+          ...DEFAULT_CACHE,
+          handoffApiOrigin: cache.handoffApiOrigin,
+          masked: cache.masked,
+          ignoredUpdateVersion: cache.ignoredUpdateVersion,
+          snoozedUntilMs: cache.snoozedUntilMs,
+          config: cache.config,
+        };
+        if (previousToken) {
+          void fetchJsonWithTimeout(`${apiOrigin}/api/plugin/oauth/revoke`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${previousToken}` },
+          }).catch(() => {});
+        }
+      } else {
+        cache = { ...cache, summaryEtag: null, overviewEtag: null };
+      }
       lastError = null;
       await fetchOverviewRemote(true);
       return { ok: true };
@@ -1756,6 +1782,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       state: authState,
     });
     const authorizeUrl = `${apiOrigin}/auth/plugin-authorize?${authParams.toString()}`;
+    const codeOnlyParams = new URLSearchParams({
+      client_id: PLUGIN_CLIENT_ID,
+      code_challenge: codeChallenge,
+      code_challenge_method: "S256",
+    });
+    const codeOnlyUrl = `${apiOrigin}/auth/plugin-authorize?${codeOnlyParams.toString()}`;
 
     const timer = setTimeout(() => {
       teardownPendingAuth();
@@ -1768,6 +1800,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       codeChallenge,
       redirectUri,
       authorizeUrl,
+      codeOnlyUrl,
       consumed: false,
       outcome: null,
       server,
@@ -2134,6 +2167,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle("wallet:cancelBrowserAuth", async () => {
     teardownPendingAuth();
     const next = await emitCurrent(false);
+    return next as unknown as JsonValue;
+  });
+  orca.panels.handle("wallet:signOut", async () => {
+    const next = await signOut();
     return next as unknown as JsonValue;
   });
   orca.panels.handle("wallet:completeManualCode", async (input): Promise<JsonValue> => {
