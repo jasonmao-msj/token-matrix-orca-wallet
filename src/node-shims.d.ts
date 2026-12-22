@@ -9,6 +9,10 @@ declare const Buffer: {
   isBuffer(value: unknown): value is NodeBuffer;
 };
 
+interface ImportMeta {
+  url: string;
+}
+
 declare const process: {
   env: Record<string, string | undefined>;
   pid: number;
@@ -268,3 +272,12 @@ declare module "node:child_process" {
   };
   export default cpDefault;
 }
+
+declare module "node:url" {
+  export function fileURLToPath(url: string | URL): string;
+  const urlDefault: {
+    fileURLToPath: typeof fileURLToPath;
+  };
+  export default urlDefault;
+}
+

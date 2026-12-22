@@ -2,7 +2,7 @@
 
 在 Orca 底部状态栏与右侧边栏查看 Token Matrix 可用余额、今日/本月已用金额与本月模型分布（纯金额视图，零 Token 指标）。
 
-- **当前版本**：`1.2.1`（`manifestVersion: 2`，`pluginApi: 1`）
+- **当前版本**：`1.2.2`（`manifestVersion: 2`，`pluginApi: 1`）
 - **宿主版本要求**：`engines.orca >= 1.4.300`
 - **运行模型**：`trusted-worker`（仅申请 4 项最小权限：`storage:own`、`settings:own`、`secrets:own`、`notifications:show`）
 
@@ -31,7 +31,7 @@
 
 ## 命令与设置
 
-- **命令**：`wallet.toggleSidebar`（展开/收起钱包侧栏）、`wallet.refresh`（刷新钱包余额）、`wallet.togglePrivacy`（切换余额隐私遮罩）、`wallet.signOut`（退出登录并吊销只读令牌）。
+- **命令**：`wallet.openPanel`（展开右侧边栏并选中 Token Matrix 钱包面板）、`wallet.refresh`（刷新钱包余额）、`wallet.togglePrivacy`（切换余额隐私遮罩）、`wallet.signOut`（退出登录并吊销只读令牌）。
 - **设置**：`apiOrigin`（默认 `https://www.token-matrix.com`，仅接受 `https://` 或本机 `http://127.0.0.1` / `http://localhost`）。
 
 ## 开发与校验

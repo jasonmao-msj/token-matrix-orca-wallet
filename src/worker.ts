@@ -4,6 +4,11 @@ import os from "node:os";
 import type { JsonValue } from "orca/host";
 import type { OrcaWorkerApi } from "orca/worker";
 import { readInstallerHandoff } from "./handoff";
+import {
+  openWalletPanel,
+  resetPanelOpenCacheForTest,
+  type OpenWalletPanelResult,
+} from "./panel-open";
 import type {
   AccountIdentity,
   ApplyUpdateResult,
@@ -34,7 +39,7 @@ import {
   stageAndSwapPluginDir,
 } from "./updater";
 
-const PLUGIN_VERSION = "1.2.1";
+const PLUGIN_VERSION = "1.2.2";
 const PENDING_UPDATE_TTL_MS = 5 * 60 * 1000;
 const APPLYING_UPDATE_FALLBACK_RESET_MS = 20_000;
 const DETACHED_RELOAD_DELAY_MS = 60;
@@ -78,6 +83,7 @@ export interface WorkerRuntimeOverrides {
     args: readonly string[],
     options?: { timeoutMs?: number },
   ) => Promise<{ ok: boolean; stdout: string }>;
+  openWalletPanel?: () => Promise<OpenWalletPanelResult>;
   spawnDetachedOrcaUpdate?: (pluginKey: string) => boolean;
   scheduleDetachedReload?: (fn: () => void, delayMs: number) => void;
   setPollTimeout?: (fn: () => void, delayMs: number) => unknown;
@@ -92,6 +98,7 @@ interface WorkerRuntimeDeps {
     args: readonly string[],
     options?: { timeoutMs?: number },
   ) => Promise<{ ok: boolean; stdout: string }>;
+  openWalletPanel: () => Promise<OpenWalletPanelResult>;
   spawnDetachedOrcaUpdate: (pluginKey: string) => boolean;
   scheduleDetachedReload: (fn: () => void, delayMs: number) => void;
   setPollTimeout: (fn: () => void, delayMs: number) => unknown;
@@ -113,6 +120,7 @@ const DEFAULT_RUNTIME_DEPS: WorkerRuntimeDeps = {
   rng: () => Math.random(),
   getTimezone: () => resolveTimezone(),
   runOrcaCliJson: (args, options) => runOrcaCliJson(args, options),
+  openWalletPanel: () => openWalletPanel({ runCli: runtimeDeps.runOrcaCliJson }),
   spawnDetachedOrcaUpdate: (pluginKey) => spawnDetachedOrcaUpdate(pluginKey),
   scheduleDetachedReload: (fn, delayMs) => scheduleAuxTimer(fn, delayMs),
   setPollTimeout: (fn, delayMs) => setTimeout(fn, delayMs),
@@ -131,6 +139,7 @@ export function setWorkerRuntimeForTest(overrides: WorkerRuntimeOverrides | null
     rng: overrides.rng ?? DEFAULT_RUNTIME_DEPS.rng,
     getTimezone: overrides.getTimezone ?? DEFAULT_RUNTIME_DEPS.getTimezone,
     runOrcaCliJson: overrides.runOrcaCliJson ?? DEFAULT_RUNTIME_DEPS.runOrcaCliJson,
+    openWalletPanel: overrides.openWalletPanel ?? DEFAULT_RUNTIME_DEPS.openWalletPanel,
     spawnDetachedOrcaUpdate:
       overrides.spawnDetachedOrcaUpdate ?? DEFAULT_RUNTIME_DEPS.spawnDetachedOrcaUpdate,
     scheduleDetachedReload:
@@ -813,6 +822,7 @@ export function deactivate(): void {
   activeAuxTimers.clear();
   abortActiveRequests();
   teardownPendingAuth();
+  resetPanelOpenCacheForTest();
 }
 
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
@@ -2216,6 +2226,14 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   });
 
   // Commands (accessible via Command Palette and Status Bar)
+  orca.commands.register("wallet.openPanel", async () => {
+    const res = await runtimeDeps.openWalletPanel();
+    if (!res.ok && res.code !== "no_workspace") {
+      orca.log(
+        `failed to open wallet panel: ${res.code ?? "unknown"}${res.message ? ` - ${res.message}` : ""}`,
+      );
+    }
+  });
   orca.commands.register("wallet.refresh", async () => {
     await triggerManualRefresh(panelVisible ? "overview" : "summary");
   });

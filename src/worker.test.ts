@@ -9,6 +9,7 @@ import zlib from "node:zlib";
 import { mockHost, mountWorker } from "orca/testing";
 import { readInstallerHandoff } from "./handoff";
 import type { ApplyUpdateResult, CompleteCodeResult, StartAuthResult, UpdateNotice, WalletSummary } from "./types";
+import * as panelOpenMod from "./panel-open";
 import * as updaterMod from "./updater";
 import * as workerMod from "./worker";
 
@@ -491,7 +492,7 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
     // Initially signed out -> status bar shows 未登录
     const initial = (await worker.request("wallet:getState")) as unknown as WalletSummary;
     assert.equal(initial.authStatus, "signed_out");
-    assert.equal(initial.pluginVersion, "1.2.1");
+    assert.equal(initial.pluginVersion, "1.2.2");
 
     // Start Scheme A browser OAuth -> clean authorize URL with PKCE challenge & loopback redirect_uri
     const started = (await worker.request("wallet:startBrowserAuth")) as unknown as StartAuthResult;
@@ -519,8 +520,8 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
     assert.equal(signedIn.account.nickname, "RealUser");
     assert.equal(signedIn.balanceYuan, 186.4);
     assert.equal(signedIn.models.length, 2);
-    assert.equal(signedIn.updateVisible, true, "remote v1.3.0 > v1.2.1 should surface update notice");
-    assert.equal(mock.getStats().lastOverviewPluginVersion, "1.2.1");
+    assert.equal(signedIn.updateVisible, true, "remote v1.3.0 > v1.2.2 should surface update notice");
+    assert.equal(mock.getStats().lastOverviewPluginVersion, "1.2.2");
 
     // Concurrent wallet:refresh calls settle with refreshing === false and update low-balance tone
     mock.setBalance(6.8);
@@ -2438,7 +2439,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       // Fire summary poll too so we assert X-Plugin-Version on /summary
       scheduler2.fireActiveTimer();
       await waitFor(() => mock.getStats().summaryCalls >= 1, "summary called");
-      assert.equal(mock.getStats().lastSummaryPluginVersion, "1.2.1");
+      assert.equal(mock.getStats().lastSummaryPluginVersion, "1.2.2");
 
       const applyRes = (await worker2.request("wallet:applyUpdate")) as unknown as ApplyUpdateResult;
       assert.equal(applyRes.ok, true);
@@ -2460,7 +2461,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       const storedCache = worker2.host.data().storage["wallet.cache.v1"] as {
         pendingUpdate?: { fromVersion: string; targetVersion: string; startedAtMs: number } | null;
       };
-      assert.equal(storedCache.pendingUpdate?.fromVersion, "1.2.1");
+      assert.equal(storedCache.pendingUpdate?.fromVersion, "1.2.2");
       assert.equal(storedCache.pendingUpdate?.targetVersion, "1.3.0");
 
       // Verify detached reload scheduled after 60ms with hardcoded "local.wallet"
@@ -2473,7 +2474,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       workerMod.setWorkerRuntimeForTest(null);
     }
 
-    // 4) Next activate() with pendingUpdate targetVersion <= PLUGIN_VERSION (1.2.1) surfaces justUpdatedVersion once & clears storage
+    // 4) Next activate() with pendingUpdate targetVersion <= PLUGIN_VERSION (1.2.2) surfaces justUpdatedVersion once & clears storage
     const scheduler3 = createFakeScheduler(1_760_000_010_000, 0.5);
     workerMod.setWorkerRuntimeForTest(scheduler3.overrides);
     const worker3 = await mountWorker(workerMod, {
@@ -2500,8 +2501,8 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
             lastOverviewAtMs: 0,
             lastAlertLevel: "normal",
             pendingUpdate: {
-              fromVersion: "1.2.0",
-              targetVersion: "1.2.1",
+              fromVersion: "1.2.1",
+              targetVersion: "1.2.2",
               startedAtMs: 1_760_000_005_000,
             },
           },
@@ -2516,7 +2517,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       assert.equal(storedAfterActivate.pendingUpdate, null, "pendingUpdate cleared on successful activation");
 
       const firstOpen = (await worker3.request("wallet:panelOpened")) as unknown as WalletSummary;
-      assert.equal(firstOpen.justUpdatedVersion, "1.2.1", "remounted panel receives justUpdatedVersion once");
+      assert.equal(firstOpen.justUpdatedVersion, "1.2.2", "remounted panel receives justUpdatedVersion once");
 
       const secondRead = (await worker3.request("wallet:getState")) as unknown as WalletSummary;
       assert.equal(secondRead.justUpdatedVersion, null, "justUpdatedVersion cleared after panel consumed it");
@@ -2639,5 +2640,182 @@ test("in-place account switch keeps old session on cancel, revokes old token and
     await worker.deactivate();
     workerMod.setWorkerRuntimeForTest(null);
     mock.close();
+  }
+});
+
+test("openWalletPanel invokes public orca plugin open CLI with cached pluginKey, dev source match, stale-key retry, no_workspace, and single-flight dedup", async () => {
+  const installedDir = path.join(os.tmpdir(), "orca-ud", "plugins", "local.wallet");
+  const devDir = path.join(os.tmpdir(), "tm-dev-wallet-dir");
+  const cliCalls: Array<readonly string[]> = [];
+  let listedPlugins: panelOpenMod.ListedOrcaPlugin[] = [
+    {
+      pluginKey: "local.wallet",
+      status: "running",
+      isDev: false,
+      panels: ["wallet"],
+      source: { kind: "local-path", reference: path.join(os.tmpdir(), "tm-current") },
+    },
+    {
+      pluginKey: "dev.wallet",
+      status: "running",
+      isDev: true,
+      panels: ["wallet"],
+      source: { kind: "dev", reference: devDir },
+    },
+  ];
+  let openResponder: (pluginKey: string) => Promise<{ ok: boolean; stdout: string }> = async () => ({
+    ok: true,
+    stdout: JSON.stringify({ ok: true }),
+  });
+
+  const mockCli = async (args: readonly string[]) => {
+    cliCalls.push(args);
+    if (args[0] === "plugin" && args[1] === "list") {
+      return {
+        ok: true,
+        stdout: JSON.stringify({ ok: true, result: { plugins: listedPlugins } }),
+      };
+    }
+    if (args[0] === "plugin" && args[1] === "open") {
+      return openResponder(args[2] ?? "");
+    }
+    return { ok: false, stdout: "" };
+  };
+
+  try {
+    // 1) Fast path: .../plugins/local.wallet calls `orca plugin open` directly in 1 CLI call (0 list calls)
+    panelOpenMod.resetPanelOpenCacheForTest();
+    const fast = await panelOpenMod.openWalletPanel({
+      selfPluginRoot: installedDir,
+      runCli: mockCli,
+    });
+    assert.equal(fast.ok, true);
+    assert.equal(fast.pluginKey, "local.wallet");
+    assert.deepEqual(cliCalls, [["plugin", "open", "local.wallet", "--panel", "wallet", "--json"]]);
+
+    // 2) no_workspace returns cleanly without triggering plugin list retry
+    cliCalls.length = 0;
+    openResponder = async () => ({
+      ok: false,
+      stdout: JSON.stringify({
+        ok: false,
+        error: { code: "no_workspace", message: "No workspace is open" },
+      }),
+    });
+    const noWs = await panelOpenMod.openWalletPanel({
+      selfPluginRoot: installedDir,
+      runCli: mockCli,
+    });
+    assert.equal(noWs.ok, false);
+    assert.equal(noWs.code, "no_workspace");
+    assert.deepEqual(cliCalls, [["plugin", "open", "local.wallet", "--panel", "wallet", "--json"]]);
+
+    // 3) Dev-loaded plugin resolves exact dev.wallet once via `plugin list`, then caches for subsequent clicks
+    panelOpenMod.resetPanelOpenCacheForTest();
+    cliCalls.length = 0;
+    openResponder = async () => ({ ok: true, stdout: JSON.stringify({ ok: true }) });
+    const dev1 = await panelOpenMod.openWalletPanel({
+      selfPluginRoot: devDir,
+      runCli: mockCli,
+    });
+    assert.equal(dev1.ok, true);
+    assert.equal(dev1.pluginKey, "dev.wallet");
+    assert.deepEqual(cliCalls, [
+      ["plugin", "list", "--json"],
+      ["plugin", "open", "dev.wallet", "--panel", "wallet", "--json"],
+    ]);
+
+    cliCalls.length = 0;
+    const dev2 = await panelOpenMod.openWalletPanel({
+      selfPluginRoot: devDir,
+      runCli: mockCli,
+    });
+    assert.equal(dev2.ok, true);
+    assert.equal(dev2.pluginKey, "dev.wallet");
+    assert.deepEqual(cliCalls, [["plugin", "open", "dev.wallet", "--panel", "wallet", "--json"]]);
+
+    // 4) Stale cached pluginKey refreshes via `plugin list` and retries `plugin open` once
+    cliCalls.length = 0;
+    listedPlugins = [
+      {
+        pluginKey: "jasonmao-msj.wallet",
+        status: "running",
+        isDev: false,
+        panels: [{ id: "wallet" }],
+        source: { kind: "git", reference: "https://github.com/jasonmao-msj/token-matrix-orca-wallet" },
+      },
+    ];
+    openResponder = async (key) =>
+      key === "dev.wallet"
+        ? {
+            ok: false,
+            stdout: JSON.stringify({
+              ok: false,
+              error: { code: "plugin_not_found", message: "stale key" },
+            }),
+          }
+        : { ok: true, stdout: JSON.stringify({ ok: true }) };
+
+    const retry = await panelOpenMod.openWalletPanel({
+      selfPluginRoot: path.join(os.tmpdir(), "other-dir"),
+      runCli: mockCli,
+    });
+    assert.equal(retry.ok, true);
+    assert.equal(retry.pluginKey, "jasonmao-msj.wallet");
+    assert.deepEqual(cliCalls, [
+      ["plugin", "open", "dev.wallet", "--panel", "wallet", "--json"],
+      ["plugin", "list", "--json"],
+      ["plugin", "open", "jasonmao-msj.wallet", "--panel", "wallet", "--json"],
+    ]);
+
+    // 5) Single-flight dedup: concurrent clicks share one CLI process
+    cliCalls.length = 0;
+    let releaseOpen!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseOpen = resolve;
+    });
+    openResponder = async () => {
+      await gate;
+      return { ok: true, stdout: JSON.stringify({ ok: true }) };
+    };
+    const p1 = panelOpenMod.openWalletPanel({ selfPluginRoot: installedDir, runCli: mockCli });
+    const p2 = panelOpenMod.openWalletPanel({ selfPluginRoot: installedDir, runCli: mockCli });
+    releaseOpen();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.ok, true);
+    assert.equal(r2.ok, true);
+    assert.equal(cliCalls.length, 1, "concurrent clicks must deduplicate into one CLI call");
+  } finally {
+    panelOpenMod.resetPanelOpenCacheForTest();
+  }
+});
+
+test("wallet.openPanel command invokes openWalletPanel and handles no_workspace silently", async () => {
+  const openCalls: number[] = [];
+  let nextResult: panelOpenMod.OpenWalletPanelResult = {
+    ok: true,
+    pluginKey: "local.wallet",
+  };
+  workerMod.setWorkerRuntimeForTest({
+    openWalletPanel: async () => {
+      openCalls.push(openCalls.length + 1);
+      return nextResult;
+    },
+  });
+
+  const worker = await mountWorker(workerMod, {
+    host: mockHost({}),
+  });
+
+  try {
+    await worker.command("wallet.openPanel");
+    assert.equal(openCalls.length, 1);
+
+    nextResult = { ok: false, pluginKey: "local.wallet", code: "no_workspace", message: "none" };
+    await worker.command("wallet.openPanel");
+    assert.equal(openCalls.length, 2);
+  } finally {
+    await worker.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
   }
 });
