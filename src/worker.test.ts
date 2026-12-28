@@ -5,10 +5,19 @@ import http, { type IncomingMessage, type Server, type ServerResponse } from "no
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 import { mockHost, mountWorker } from "orca/testing";
 import { readInstallerHandoff } from "./handoff";
-import type { ApplyUpdateResult, CompleteCodeResult, StartAuthResult, UpdateNotice, WalletSummary } from "./types";
+import type {
+  ApplyUpdateResult,
+  CompleteCodeResult,
+  ServerSubscriptionOverview,
+  ServerSubscriptionSummary,
+  StartAuthResult,
+  UpdateNotice,
+  WalletSummary,
+} from "./types";
 import * as panelOpenMod from "./panel-open";
 import * as updaterMod from "./updater";
 import * as workerMod from "./worker";
@@ -42,6 +51,8 @@ function startMockMatrixServer() {
   let overviewTodayYuan = 12.85;
   let summaryLevelOverride: "normal" | "low" | "critical" | null | undefined = undefined;
   let overviewLevelOverride: "normal" | "low" | "critical" | null | undefined = undefined;
+  let summarySubscriptionOverride: ServerSubscriptionSummary | null | undefined = undefined;
+  let overviewSubscriptionOverride: ServerSubscriptionOverview | null | undefined = undefined;
   let updateDownloadUrl: string | undefined = undefined;
   let updateNoticeOverride: UpdateNotice | null | undefined = undefined;
   let customRouteHandler:
@@ -137,7 +148,11 @@ function startMockMatrixServer() {
           res.end(JSON.stringify({ message: `injected ${override.status}` }));
           return;
         }
-        const etag = `W/"summary-${balanceYuan}"`;
+        const subEtagSuffix =
+          summarySubscriptionOverride === undefined
+            ? ""
+            : `-sub-${crypto.createHash("sha256").update(JSON.stringify(summarySubscriptionOverride)).digest("hex").slice(0, 8)}`;
+        const etag = `W/"summary-${balanceYuan}${subEtagSuffix}"`;
         if (inm === etag && reqUrl.searchParams.get("refresh") !== "1") {
           summary304Count += 1;
           res.writeHead(304, { etag });
@@ -160,6 +175,9 @@ function startMockMatrixServer() {
             todayE4: Math.round(summaryTodayYuan * 10_000),
             todayYuan: summaryTodayYuan,
             ...(computedSummaryLevel ? { level: computedSummaryLevel } : {}),
+            ...(summarySubscriptionOverride !== undefined
+              ? { subscription: summarySubscriptionOverride }
+              : {}),
             statusPrefix: "可用",
             pollSec,
             updatedAt: new Date().toISOString(),
@@ -183,7 +201,11 @@ function startMockMatrixServer() {
           res.end(JSON.stringify({ message: `injected ${override.status}` }));
           return;
         }
-        const etag = `W/"overview-${balanceYuan}"`;
+        const ovSubEtagSuffix =
+          overviewSubscriptionOverride === undefined
+            ? ""
+            : `-sub-${crypto.createHash("sha256").update(JSON.stringify(overviewSubscriptionOverride)).digest("hex").slice(0, 8)}`;
+        const etag = `W/"overview-${balanceYuan}${ovSubEtagSuffix}"`;
         if (inm === etag && reqUrl.searchParams.get("refresh") !== "1") {
           overview304Count += 1;
           res.writeHead(304, { etag });
@@ -214,6 +236,9 @@ function startMockMatrixServer() {
             dailyAvgYuan: 12.85,
             estDays: Math.floor(balanceYuan / 12.85),
             ...(computedOverviewLevel ? { level: computedOverviewLevel } : {}),
+            ...(overviewSubscriptionOverride !== undefined
+              ? { subscription: overviewSubscriptionOverride }
+              : {}),
             models: [
               { id: "claude-opus-4-6", name: "Claude Opus 4.6", family: "claude", spentE4: 582_000, spentYuan: 58.2, sharePct: 65 },
               { id: "gpt-5.4-codex", name: "GPT-5.4 Codex", family: "gpt", spentE4: 314_000, spentYuan: 31.4, sharePct: 35 },
@@ -252,7 +277,7 @@ function startMockMatrixServer() {
                 updateNoticeOverride !== undefined
                   ? updateNoticeOverride
                   : {
-                      version: "1.3.0",
+                      version: "1.4.0",
                       summary: "新增性能优化",
                       ...(updateDownloadUrl ? { downloadUrl: updateDownloadUrl } : {}),
                     },
@@ -300,6 +325,12 @@ function startMockMatrixServer() {
     },
     setOverviewLevelOverride(level: "normal" | "low" | "critical" | null | undefined) {
       overviewLevelOverride = level;
+    },
+    setSummarySubscription(sub: ServerSubscriptionSummary | null | undefined) {
+      summarySubscriptionOverride = sub;
+    },
+    setOverviewSubscription(sub: ServerSubscriptionOverview | null | undefined) {
+      overviewSubscriptionOverride = sub;
     },
     setUpdateDownloadUrl(url: string | undefined) {
       updateDownloadUrl = url;
@@ -492,7 +523,7 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
     // Initially signed out -> status bar shows 未登录
     const initial = (await worker.request("wallet:getState")) as unknown as WalletSummary;
     assert.equal(initial.authStatus, "signed_out");
-    assert.equal(initial.pluginVersion, "1.2.2");
+    assert.equal(initial.pluginVersion, "1.3.0");
 
     // Start Scheme A browser OAuth -> clean authorize URL with PKCE challenge & loopback redirect_uri
     const started = (await worker.request("wallet:startBrowserAuth")) as unknown as StartAuthResult;
@@ -520,8 +551,8 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
     assert.equal(signedIn.account.nickname, "RealUser");
     assert.equal(signedIn.balanceYuan, 186.4);
     assert.equal(signedIn.models.length, 2);
-    assert.equal(signedIn.updateVisible, true, "remote v1.3.0 > v1.2.2 should surface update notice");
-    assert.equal(mock.getStats().lastOverviewPluginVersion, "1.2.2");
+    assert.equal(signedIn.updateVisible, true, "remote v1.4.0 > v1.3.0 should surface update notice");
+    assert.equal(mock.getStats().lastOverviewPluginVersion, "1.3.0");
 
     // Concurrent wallet:refresh calls settle with refreshing === false and update low-balance tone
     mock.setBalance(6.8);
@@ -1304,7 +1335,7 @@ test("applyPluginUpdate cohort routing: legacy local.wallet fallback, dev mode g
     workerMod.setWorkerRuntimeForTest(null);
   }
 
-  // Case 2: git-installed jasonmao-msj.wallet advances from 1.2.0 -> 1.3.0 -> returns ok:true, status:"updated"
+  // Case 2: git-installed jasonmao-msj.wallet advances from 1.3.0 -> 1.4.0 -> returns ok:true, status:"updated"
   let listCount2 = 0;
   const scheduler2 = createFakeScheduler(1_760_000_000_000, 0.5);
   workerMod.setWorkerRuntimeForTest({
@@ -1320,7 +1351,7 @@ test("applyPluginUpdate cohort routing: legacy local.wallet fallback, dev mode g
               plugins: [
                 {
                   pluginKey: "jasonmao-msj.wallet",
-                  version: listCount2 === 1 ? "1.2.0" : "1.3.0",
+                  version: listCount2 === 1 ? "1.3.0" : "1.4.0",
                   isDev: false,
                   source: { kind: "git" },
                 },
@@ -1350,8 +1381,8 @@ test("applyPluginUpdate cohort routing: legacy local.wallet fallback, dev mode g
     assert.equal(res.ok, true);
     assert.equal(res.status, "updated");
     assert.equal(res.updated, true);
-    assert.equal(res.targetVersion, "1.3.0");
-    assert.equal(res.message, "已更新至 v1.3.0");
+    assert.equal(res.targetVersion, "1.4.0");
+    assert.equal(res.message, "已更新至 v1.4.0");
     assert.equal(listCount2, 2);
   } finally {
     await worker2.deactivate();
@@ -2263,13 +2294,13 @@ test("resolveLocalOrcaCli skips GUI Orca.exe next to resources/app.asar and pref
 
 test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed swap, detached reload, and pendingUpdate completion", async () => {
   const keys = createTestEd25519Keypair();
-  const signedV13 = buildSignedTestBundle(keys.privateKeyPem, { version: "1.3.0", minOrca: "1.5.0" });
+  const signedV14 = buildSignedTestBundle(keys.privateKeyPem, { version: "1.4.0", minOrca: "1.5.0" });
 
   const mock = startMockMatrixServer();
   mock.setCustomRouteHandler((req, res, reqUrl) => {
-    if (req.method === "GET" && reqUrl.pathname === "/api/downloads/orca-wallet/bundle/1.3.0") {
+    if (req.method === "GET" && reqUrl.pathname === "/api/downloads/orca-wallet/bundle/1.4.0") {
       res.writeHead(200, { "content-type": "application/gzip" });
-      res.end(signedV13.gzBytes);
+      res.end(signedV14.gzBytes);
       return true;
     }
     return false;
@@ -2280,7 +2311,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
   const baseDir = path.join(tmpRoot, "orca-wallet-plugin");
   const currentDir = path.join(baseDir, "current");
   fs.mkdirSync(currentDir, { recursive: true });
-  fs.writeFileSync(path.join(currentDir, "old.txt"), "v1.2.0", "utf8");
+  fs.writeFileSync(path.join(currentDir, "old.txt"), "v1.3.0", "utf8");
 
   let hostOrcaVerStdout = "Orca 1.4.300\n";
   const spawnedKeys: string[] = [];
@@ -2297,12 +2328,12 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
 
     // 1) requiresReconsent blocks automatic download & returns status:"reconsent_required"
     mock.setUpdateNotice({
-      version: "1.3.0",
+      version: "1.4.0",
       summary: "新增权限版本",
-      bundleSha256: signedV13.sha256,
-      bundleSize: signedV13.size,
+      bundleSha256: signedV14.sha256,
+      bundleSize: signedV14.size,
       signatureKeyId: "k1",
-      signature: signedV13.signature,
+      signature: signedV14.signature,
       minOrca: "1.5.0",
       requiresReconsent: true,
     });
@@ -2321,7 +2352,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
                 plugins: [
                   {
                     pluginKey: "local.wallet",
-                    version: "1.2.0",
+                    version: "1.3.0",
                     isDev: false,
                     source: { kind: "local-path", reference: currentDir },
                   },
@@ -2369,12 +2400,12 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
 
       // 2) Clear requiresReconsent -> minOrca 1.5.0 still blocks when host is 1.4.300
       mock.setUpdateNotice({
-        version: "1.3.0",
+        version: "1.4.0",
         summary: "COS 一键更新",
-        bundleSha256: signedV13.sha256,
-        bundleSize: signedV13.size,
+        bundleSha256: signedV14.sha256,
+        bundleSize: signedV14.size,
         signatureKeyId: "k1",
-        signature: signedV13.signature,
+        signature: signedV14.signature,
         minOrca: "1.5.0",
         requiresReconsent: false,
       });
@@ -2405,7 +2436,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
                 plugins: [
                   {
                     pluginKey: "local.wallet",
-                    version: "1.2.0",
+                    version: "1.3.0",
                     isDev: false,
                     source: { kind: "local-path", reference: currentDir },
                   },
@@ -2439,30 +2470,30 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       // Fire summary poll too so we assert X-Plugin-Version on /summary
       scheduler2.fireActiveTimer();
       await waitFor(() => mock.getStats().summaryCalls >= 1, "summary called");
-      assert.equal(mock.getStats().lastSummaryPluginVersion, "1.2.2");
+      assert.equal(mock.getStats().lastSummaryPluginVersion, "1.3.0");
 
       const applyRes = (await worker2.request("wallet:applyUpdate")) as unknown as ApplyUpdateResult;
       assert.equal(applyRes.ok, true);
       assert.equal(applyRes.status, "applying");
-      assert.equal(applyRes.targetVersion, "1.3.0");
+      assert.equal(applyRes.targetVersion, "1.4.0");
 
       // Second click while applying returns status:"applying" calmly
       const dupRes = (await worker2.request("wallet:applyUpdate")) as unknown as ApplyUpdateResult;
       assert.equal(dupRes.ok, true);
       assert.equal(dupRes.status, "applying");
 
-      // Verify current/ was atomically swapped to v1.3.0
+      // Verify current/ was atomically swapped to v1.4.0
       assert.equal(fs.existsSync(path.join(currentDir, "old.txt")), false);
       assert.ok(
-        fs.readFileSync(path.join(currentDir, "src", "worker.ts"), "utf8").includes('const PLUGIN_VERSION = "1.3.0";'),
+        fs.readFileSync(path.join(currentDir, "src", "worker.ts"), "utf8").includes('const PLUGIN_VERSION = "1.4.0";'),
       );
 
       // Verify pendingUpdate persisted in orca.storage BEFORE reload
       const storedCache = worker2.host.data().storage["wallet.cache.v1"] as {
         pendingUpdate?: { fromVersion: string; targetVersion: string; startedAtMs: number } | null;
       };
-      assert.equal(storedCache.pendingUpdate?.fromVersion, "1.2.2");
-      assert.equal(storedCache.pendingUpdate?.targetVersion, "1.3.0");
+      assert.equal(storedCache.pendingUpdate?.fromVersion, "1.3.0");
+      assert.equal(storedCache.pendingUpdate?.targetVersion, "1.4.0");
 
       // Verify detached reload scheduled after 60ms with hardcoded "local.wallet"
       assert.equal(reloadCallbacks.length, 1);
@@ -2474,7 +2505,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       workerMod.setWorkerRuntimeForTest(null);
     }
 
-    // 4) Next activate() with pendingUpdate targetVersion <= PLUGIN_VERSION (1.2.2) surfaces justUpdatedVersion once & clears storage
+    // 4) Next activate() with pendingUpdate targetVersion <= PLUGIN_VERSION (1.3.0) surfaces justUpdatedVersion once & clears storage
     const scheduler3 = createFakeScheduler(1_760_000_010_000, 0.5);
     workerMod.setWorkerRuntimeForTest(scheduler3.overrides);
     const worker3 = await mountWorker(workerMod, {
@@ -2501,8 +2532,8 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
             lastOverviewAtMs: 0,
             lastAlertLevel: "normal",
             pendingUpdate: {
-              fromVersion: "1.2.1",
-              targetVersion: "1.2.2",
+              fromVersion: "1.2.2",
+              targetVersion: "1.3.0",
               startedAtMs: 1_760_000_005_000,
             },
           },
@@ -2517,7 +2548,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       assert.equal(storedAfterActivate.pendingUpdate, null, "pendingUpdate cleared on successful activation");
 
       const firstOpen = (await worker3.request("wallet:panelOpened")) as unknown as WalletSummary;
-      assert.equal(firstOpen.justUpdatedVersion, "1.2.2", "remounted panel receives justUpdatedVersion once");
+      assert.equal(firstOpen.justUpdatedVersion, "1.3.0", "remounted panel receives justUpdatedVersion once");
 
       const secondRead = (await worker3.request("wallet:getState")) as unknown as WalletSummary;
       assert.equal(secondRead.justUpdatedVersion, null, "justUpdatedVersion cleared after panel consumed it");
@@ -2817,5 +2848,955 @@ test("wallet.openPanel command invokes openWalletPanel and handles no_workspace 
   } finally {
     await worker.deactivate();
     workerMod.setWorkerRuntimeForTest(null);
+  }
+});
+
+test("v1.3.0 status bar presentation covers all 5 display states: signed_out, payg-only, pure subscription ¥0, dual mode, capped/expired/masked", () => {
+  const fixedNowMs = Date.parse("2026-12-28T15:45:00Z");
+  const baseSummary = (overrides: Partial<WalletSummary> = {}): WalletSummary => ({
+    pluginVersion: "1.3.0",
+    apiOrigin: "https://www.token-matrix.com",
+    authStatus: "signed_in",
+    authFlow: "idle",
+    authUrl: null,
+    authCodeUrl: null,
+    account: { nickname: "SubUser", maskedEmail: "su***@example.com" },
+    balanceYuan: 0,
+    todayYuan: 0,
+    monthYuan: 0,
+    dailyAvgYuan: 0,
+    estDays: 0,
+    level: "normal",
+    subscription: null,
+    models: [],
+    config: workerMod.defaultRemoteConfig("https://www.token-matrix.com"),
+    masked: false,
+    refreshing: false,
+    updatingPlugin: false,
+    updateVisible: false,
+    justUpdatedVersion: null,
+    updateBlockedReason: null,
+    lastError: null,
+    ...overrides,
+  });
+
+  // 1) 未登录
+  const signedOut = workerMod.formatStatusBarPresentation(
+    baseSummary({ authStatus: "signed_out" }),
+    fixedNowMs,
+  );
+  assert.equal(signedOut.text, "⠶ 未登录");
+  assert.equal(signedOut.tone, "neutral");
+  assert.equal(signedOut.tooltip, "Token Matrix 钱包");
+
+  // 2) 隐私遮罩（即使有活跃订阅也隐藏百分比与余额）
+  const activeSub = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 82,
+      primaryWindow: {
+        window: "5h",
+        label: "5 小时",
+        remainingPct: 76,
+        resetAt: "2026-12-28T18:00:00Z",
+      },
+      fallbackToPayg: false,
+    },
+    "https://www.token-matrix.com",
+    { nowMs: fixedNowMs },
+  )!;
+  const masked = workerMod.formatStatusBarPresentation(
+    baseSummary({ balanceYuan: 50, subscription: activeSub, masked: true }),
+    fixedNowMs,
+  );
+  assert.equal(masked.text, "⠶ ****");
+  assert.equal(masked.tone, "neutral");
+  assert.equal(masked.tooltip, "Token Matrix 钱包");
+
+  // 3) 仅按量 / 旧服务端缺 subscription 字段
+  const payg = workerMod.formatStatusBarPresentation(
+    baseSummary({ balanceYuan: 128.5, level: "normal", subscription: null }),
+    fixedNowMs,
+  );
+  assert.equal(payg.text, "⠶ ¥128");
+  assert.equal(payg.tone, "neutral");
+  assert.equal(payg.tooltip, "Token Matrix 钱包");
+
+  const paygLow = workerMod.formatStatusBarPresentation(
+    baseSummary({ balanceYuan: 6.8, level: "low", subscription: null }),
+    fixedNowMs,
+  );
+  assert.equal(paygLow.text, "⠶ ¥6.80");
+  assert.equal(paygLow.tone, "warning");
+
+  // 4) 纯订阅（活跃订阅且模型钱包 ¥0）：优先取 primaryWindow.remainingPct，无 primaryWindow 时回退 remainingPct
+  const pureSubWithPrimary = workerMod.formatStatusBarPresentation(
+    baseSummary({ balanceYuan: 0, level: "normal", subscription: activeSub }),
+    fixedNowMs,
+  );
+  assert.equal(pureSubWithPrimary.text, "⠶ 76%");
+  assert.equal(pureSubWithPrimary.tone, "neutral");
+  assert.ok(pureSubWithPrimary.tooltip.includes("Pro 订阅（正常）"));
+  assert.ok(pureSubWithPrimary.tooltip.includes("主窗口（5 小时）：剩余 76%"));
+  assert.ok(pureSubWithPrimary.tooltip.includes("2 小时 15 分后重置"));
+  assert.ok(pureSubWithPrimary.tooltip.includes("模型钱包：¥0.00"));
+  assert.ok(pureSubWithPrimary.tooltip.includes("超额使用：已关闭"));
+
+  const subNoPrimary = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Lite 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 82,
+      fallbackToPayg: false,
+    },
+    "https://www.token-matrix.com",
+    { nowMs: fixedNowMs },
+  )!;
+  const pureSubFallbackPct = workerMod.formatStatusBarPresentation(
+    baseSummary({ balanceYuan: 0, level: "normal", subscription: subNoPrimary }),
+    fixedNowMs,
+  );
+  assert.equal(pureSubFallbackPct.text, "⠶ 82%");
+  assert.equal(pureSubFallbackPct.tone, "neutral");
+
+  // 5) 双持（活跃订阅 + 按量余额 > ¥0）：紧凑短格式 "⠶ 76% · ¥50" / "⠶ 82% · ¥9.50"
+  const dualInt = workerMod.formatStatusBarPresentation(
+    baseSummary({
+      balanceYuan: 50,
+      level: "normal",
+      subscription: { ...activeSub, fallbackToPayg: true },
+    }),
+    fixedNowMs,
+  );
+  assert.equal(dualInt.text, "⠶ 76% · ¥50");
+  assert.equal(dualInt.tone, "neutral");
+  assert.ok(dualInt.tooltip.includes("模型钱包：¥50.00"));
+  assert.ok(dualInt.tooltip.includes("超额使用：已开启"));
+
+  const dualSmall = workerMod.formatStatusBarPresentation(
+    baseSummary({ balanceYuan: 9.5, level: "normal", subscription: subNoPrimary }),
+    fixedNowMs,
+  );
+  assert.equal(dualSmall.text, "⠶ 82% · ¥9.50");
+
+  // 6) 订阅触顶 / 即将到期 / 已过期
+  const cappedNoFallback = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "capped",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 45,
+      primaryWindow: {
+        window: "5h",
+        label: "5 小时",
+        remainingPct: 0,
+        resetAt: "2026-12-28T18:00:00Z",
+      },
+      fallbackToPayg: false,
+    },
+    "https://www.token-matrix.com",
+    { nowMs: fixedNowMs },
+  )!;
+  const cappedPure = workerMod.formatStatusBarPresentation(
+    baseSummary({ balanceYuan: 0, level: "normal", subscription: cappedNoFallback }),
+    fixedNowMs,
+  );
+  assert.equal(cappedPure.text, "⠶ 0%");
+  assert.equal(cappedPure.tone, "danger");
+  assert.ok(cappedPure.tooltip.includes("Pro 订阅（已触顶）"));
+  assert.ok(cappedPure.tooltip.includes("开启超额使用"));
+
+  const cappedDualFallback = workerMod.formatStatusBarPresentation(
+    baseSummary({
+      balanceYuan: 50,
+      level: "normal",
+      subscription: { ...cappedNoFallback, fallbackToPayg: true },
+    }),
+    fixedNowMs,
+  );
+  assert.equal(cappedDualFallback.text, "⠶ 0% · ¥50");
+  assert.equal(cappedDualFallback.tone, "warning");
+  assert.ok(cappedDualFallback.tooltip.includes("自动切换模型钱包超额兜底"));
+
+  const expiringSub = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2026-12-30T00:00:00Z",
+      remainingPct: 60,
+      fallbackToPayg: false,
+    },
+    "https://www.token-matrix.com",
+    { nowMs: fixedNowMs },
+  )!;
+  const expiringPres = workerMod.formatStatusBarPresentation(
+    baseSummary({ balanceYuan: 0, level: "normal", subscription: expiringSub }),
+    fixedNowMs,
+  );
+  assert.equal(expiringPres.tone, "warning");
+  assert.ok(expiringPres.tooltip.includes("即将到期"));
+
+  const expiredSub = workerMod.normalizeSubscription(
+    {
+      active: false,
+      planName: "Pro 订阅",
+      status: "expired",
+      expiresAt: "2026-12-20T00:00:00Z",
+      remainingPct: 0,
+      fallbackToPayg: false,
+    },
+    "https://www.token-matrix.com",
+    { nowMs: fixedNowMs },
+  )!;
+  const expiredPres = workerMod.formatStatusBarPresentation(
+    baseSummary({ balanceYuan: 128.5, level: "normal", subscription: expiredSub }),
+    fixedNowMs,
+  );
+  assert.equal(expiredPres.text, "⠶ ¥128");
+  assert.equal(expiredPres.tone, "neutral");
+  assert.ok(expiredPres.tooltip.includes("Pro 订阅（已到期）"));
+  assert.ok(expiredPres.tooltip.includes("模型钱包：¥128.50"));
+});
+
+test("v1.3.0 normalizeSubscription enforces trusted manageUrl allowlist and preserves overview windows/familyCaps across /summary polls", () => {
+  const origin = "https://www.token-matrix.com";
+  const nowMs = Date.parse("2026-12-28T15:00:00Z");
+
+  // Blocks phishing / javascript / protocol-relative / credentialed URLs -> safe default fallback
+  for (const badUrl of [
+    "https://evil.example.com/console/subscription",
+    "javascript:alert(1)",
+    "//evil.example.com/phish",
+    "https://user:pass@www.token-matrix.com/console/subscription",
+  ]) {
+    const sub = workerMod.normalizeSubscription(
+      { active: true, planName: "Pro 订阅", status: "active", remainingPct: 80, manageUrl: badUrl },
+      origin,
+      { nowMs },
+    )!;
+    assert.equal(sub.manageUrl, "https://www.token-matrix.com/console/subscription", `must reject ${badUrl}`);
+  }
+
+  // Allows official domain & safe relative path
+  const subRel = workerMod.normalizeSubscription(
+    { active: true, planName: "Pro 订阅", status: "active", remainingPct: 80, manageUrl: "/console/subscription?from=orca" },
+    origin,
+    { nowMs },
+  )!;
+  assert.equal(subRel.manageUrl, "https://www.token-matrix.com/console/subscription?from=orca");
+
+  // Full overview payload with windows[] + familyCaps[]
+  const overviewSub = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      daysLeft: 30,
+      remainingPct: 82,
+      primaryWindow: {
+        window: "5h",
+        label: "5 小时",
+        remainingPct: 76,
+        resetAt: "2026-12-28T18:00:00Z",
+      },
+      windows: [
+        { window: "5h", label: "5 小时", remainingPct: 76, resetAt: "2026-12-28T18:00:00Z" },
+        { window: "7d", label: "7 天", remainingPct: 82, resetAt: "2027-01-04T00:00:00Z" },
+        { window: "period", label: "当前周期", remainingPct: 82, resetAt: "2027-01-27T00:00:00Z" },
+      ],
+      familyCaps: [
+        { family: "claude", label: "Claude", remainingPct: 62, capPct: 40 },
+        { family: "gemini", label: "Gemini", remainingPct: 90, capPct: 50 },
+      ],
+      fallbackToPayg: true,
+      manageUrl: "https://www.token-matrix.com/console/subscription",
+    },
+    origin,
+    { nowMs },
+  )!;
+  assert.equal(overviewSub.windows.length, 3);
+  assert.equal(overviewSub.familyCaps.length, 2);
+
+  // Subsequent lightweight /summary omits windows/familyCaps/manageUrl -> preserves details AND updates 5h & period pcts
+  const merged = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 75,
+      primaryWindow: {
+        window: "5h",
+        label: "5 小时",
+        remainingPct: 54,
+        resetAt: "2026-12-28T18:00:00Z",
+      },
+      fallbackToPayg: true,
+    },
+    origin,
+    { previous: overviewSub, preserveDetailsFromPrevious: true, nowMs },
+  )!;
+  assert.equal(merged.windows.length, 3, "overview windows preserved across /summary poll");
+  assert.equal(merged.windows.find((w) => w.window === "5h")?.remainingPct, 54);
+  assert.equal(merged.windows.find((w) => w.window === "period")?.remainingPct, 75);
+  assert.equal(merged.familyCaps.length, 2, "overview familyCaps preserved across /summary poll");
+  assert.equal(merged.manageUrl, "https://www.token-matrix.com/console/subscription");
+});
+
+test("v1.3.0 worker HTTP E2E: pure subscription ¥0 suppresses low-balance alerts, updates dual mode & capped state, ABA-invalidates ETags, and handles legacy server omission", async () => {
+  const mock = startMockMatrixServer();
+  const origin = await mock.listen();
+  const baseNow = Date.parse("2026-12-28T15:45:00Z");
+  const scheduler = createFakeScheduler(baseNow, 0.5);
+  workerMod.setWorkerRuntimeForTest(scheduler.overrides);
+
+  // Start as pure subscription user with ¥0 wallet and server level === "normal"
+  mock.setBalance(0);
+  mock.setSummaryLevelOverride("normal");
+  mock.setOverviewLevelOverride("normal");
+  mock.setSummarySubscription({
+    active: true,
+    planName: "Pro 订阅",
+    status: "active",
+    expiresAt: "2027-01-27T00:00:00Z",
+    remainingPct: 82,
+    primaryWindow: {
+      window: "5h",
+      label: "5 小时",
+      remainingPct: 76,
+      resetAt: "2026-12-28T18:00:00Z",
+    },
+    fallbackToPayg: false,
+  });
+  mock.setOverviewSubscription({
+    active: true,
+    planName: "Pro 订阅",
+    status: "active",
+    expiresAt: "2027-01-27T00:00:00Z",
+    daysLeft: 30,
+    remainingPct: 82,
+    primaryWindow: {
+      window: "5h",
+      label: "5 小时",
+      remainingPct: 76,
+      resetAt: "2026-12-28T18:00:00Z",
+    },
+    windows: [
+      { window: "5h", label: "5 小时", remainingPct: 76, resetAt: "2026-12-28T18:00:00Z" },
+      { window: "7d", label: "7 天", remainingPct: 82, resetAt: "2027-01-04T00:00:00Z" },
+    ],
+    familyCaps: [{ family: "claude", label: "Claude", remainingPct: 68, capPct: 40 }],
+    fallbackToPayg: false,
+    manageUrl: `${origin}/console/subscription`,
+  });
+
+  const worker = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: origin },
+      secrets: { "wallet.readToken": mock.token },
+    }),
+  });
+
+  try {
+    // 1) Initial /summary poll -> pure subscription ¥0 renders "⠶ 76%", neutral tone, ZERO low-balance notifications
+    const c1 = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c1, "pure sub initial summary");
+    const sb1 = [...(worker.host.callsOf("statusBar.update") as Array<{ id?: string; text?: string; tone?: string; tooltip?: string }>)].reverse().find(
+      (c) => c.id === "tm-balance",
+    );
+    assert.equal(sb1?.text, "⠶ 76%");
+    assert.equal(sb1?.tone, "neutral");
+    assert.ok((sb1?.tooltip ?? "").includes("Pro 订阅（正常）"));
+    assert.equal(
+      worker.host.callsOf("notifications.show").length,
+      0,
+      "active subscription with level=normal and ¥0 wallet must NEVER pop low-balance alert",
+    );
+
+    // 2) Open panel -> /overview populates windows[], familyCaps[], manageUrl
+    await worker.request("wallet:panelOpened");
+    await waitFor(() => mock.getStats().overviewCalls === 1, "pure sub overview loaded");
+    const stOverview = (await worker.request("wallet:getState")) as unknown as WalletSummary;
+    assert.equal(stOverview.subscription?.windows.length, 2);
+    assert.equal(stOverview.subscription?.familyCaps.length, 1);
+    assert.equal(stOverview.subscription?.manageUrl, `${origin}/console/subscription`);
+    assert.equal(worker.host.callsOf("notifications.show").length, 0);
+
+    // 3) Next /summary drops primaryWindow pct (76 -> 64) while balance stays ¥0 -> preserves overview windows & invalidates overviewEtag
+    await worker.request("wallet:panelHidden");
+    mock.setSummarySubscription({
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 80,
+      primaryWindow: {
+        window: "5h",
+        label: "5 小时",
+        remainingPct: 64,
+        resetAt: "2026-12-28T18:00:00Z",
+      },
+      fallbackToPayg: false,
+    });
+    const c2 = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c2, "summary sub pct drop");
+    const stAfterDrop = (await worker.request("wallet:getState")) as unknown as WalletSummary;
+    assert.equal(stAfterDrop.subscription?.windows.length, 2);
+    assert.equal(stAfterDrop.subscription?.windows[0]?.remainingPct, 64);
+    const persistedAfterDrop = worker.host.data().storage["wallet.cache.v1"] as {
+      overviewEtag: string | null;
+      lastOverviewAtMs: number;
+    };
+    assert.equal(persistedAfterDrop.overviewEtag, null, "subscription change must clear overviewEtag");
+    assert.equal(persistedAfterDrop.lastOverviewAtMs, 0, "subscription change must reset lastOverviewAtMs");
+    assert.equal(worker.host.callsOf("notifications.show").length, 0);
+
+    // 4) Dual mode: user tops up ¥50 and enables fallbackToPayg -> "⠶ 64% · ¥50"
+    mock.setBalance(50);
+    mock.setSummarySubscription({
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 80,
+      primaryWindow: {
+        window: "5h",
+        label: "5 小时",
+        remainingPct: 64,
+        resetAt: "2026-12-28T18:00:00Z",
+      },
+      fallbackToPayg: true,
+    });
+    const c3 = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c3, "dual mode summary");
+    const sbDual = [...(worker.host.callsOf("statusBar.update") as Array<{ id?: string; text?: string; tone?: string; tooltip?: string }>)].reverse().find(
+      (c) => c.id === "tm-balance",
+    );
+    assert.equal(sbDual?.text, "⠶ 64% · ¥50");
+    assert.equal(sbDual?.tone, "neutral");
+    assert.ok((sbDual?.tooltip ?? "").includes("超额使用：已开启"));
+
+    // 5) Subscription capped with ¥0 wallet & fallback off + level=critical -> danger tone & subscription-capped notification (never wallet "余额不足")
+    mock.setBalance(0);
+    mock.setSummaryLevelOverride("critical");
+    mock.setSummarySubscription({
+      active: true,
+      planName: "Pro 订阅",
+      status: "capped",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 0,
+      primaryWindow: {
+        window: "5h",
+        label: "5 小时",
+        remainingPct: 0,
+        resetAt: "2026-12-28T18:00:00Z",
+      },
+      fallbackToPayg: false,
+    });
+    const c4 = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c4, "capped summary");
+    const sbCapped = [...(worker.host.callsOf("statusBar.update") as Array<{ id?: string; text?: string; tone?: string }>)].reverse().find(
+      (c) => c.id === "tm-balance",
+    );
+    assert.equal(sbCapped?.text, "⠶ 0%");
+    assert.equal(sbCapped?.tone, "danger");
+    const notifs = worker.host.callsOf("notifications.show") as Array<{ title?: string; body?: string }>;
+    assert.equal(notifs.length, 1);
+    assert.ok((notifs[0]?.title ?? "").includes("订阅额度已触顶"));
+    assert.equal((notifs[0]?.title ?? "").includes("余额不足"), false);
+
+    // 6) Legacy server omits `subscription` field -> reverts cleanly to v1.2.2 payg-only view
+    mock.setBalance(128.5);
+    mock.setSummaryLevelOverride("normal");
+    mock.setSummarySubscription(undefined);
+    const c5 = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c5, "legacy server summary without subscription");
+    const stLegacy = (await worker.request("wallet:getState")) as unknown as WalletSummary;
+    assert.equal(stLegacy.subscription, null);
+    const sbLegacy = [...(worker.host.callsOf("statusBar.update") as Array<{ id?: string; text?: string; tone?: string; tooltip?: string }>)].reverse().find(
+      (c) => c.id === "tm-balance",
+    );
+    assert.equal(sbLegacy?.text, "⠶ ¥128");
+    assert.equal(sbLegacy?.tone, "neutral");
+    assert.equal(sbLegacy?.tooltip, "Token Matrix 钱包");
+    assert.deepEqual(worker.refusals, []);
+  } finally {
+    await worker.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
+    mock.close();
+  }
+});
+
+test("v1.3.0 static contract guardrails: zero permission drift, version lockstep 1.3.0, read-only panel UI, and zero forbidden terminology", () => {
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, "orca-plugin.json"), "utf8")) as {
+    version: string;
+    description: string;
+    capabilities: Array<{ kind: string }>;
+    contributes: { commands: Array<{ id: string }> };
+  };
+  const workerSrc = fs.readFileSync(path.join(rootDir, "src", "worker.ts"), "utf8");
+  const panelHtml = fs.readFileSync(path.join(rootDir, "src", "panel.html"), "utf8");
+  const readme = fs.readFileSync(path.join(rootDir, "README.md"), "utf8");
+
+  // 1) Version 1.3.0 lockstep
+  assert.equal(manifest.version, "1.3.0");
+  assert.ok(workerSrc.includes('const PLUGIN_VERSION = "1.3.0";'));
+
+  // 2) Zero permission/command expansion (enables Ed25519 silent in-place hot update from v1.2.x)
+  assert.deepEqual(
+    manifest.capabilities.map((c) => c.kind),
+    ["storage:own", "settings:own", "secrets:own", "notifications:show"],
+  );
+  assert.deepEqual(
+    manifest.contributes.commands.map((c) => c.id),
+    ["wallet.openPanel", "wallet.refresh", "wallet.togglePrivacy", "wallet.signOut"],
+  );
+
+  // 3) Unified terminology: use "订阅", NEVER "套餐"
+  for (const [name, content] of [
+    ["orca-plugin.json", JSON.stringify(manifest)],
+    ["src/worker.ts", workerSrc],
+    ["src/panel.html", panelHtml],
+    ["README.md", readme],
+  ] as const) {
+    assert.equal(content.includes("套餐"), false, `${name} must not contain forbidden term 套餐`);
+  }
+
+  // 4) Read-only panel subscription block markers & absence of write toggles
+  assert.ok(panelHtml.includes('id="subscription-section"'));
+  assert.ok(panelHtml.includes("当前订阅"));
+  assert.ok(panelHtml.includes("管理订阅 ›"));
+  assert.ok(panelHtml.includes("超额使用：已开启"));
+  assert.ok(panelHtml.includes("超额使用：已关闭"));
+  assert.ok(panelHtml.includes("可充值用于超额兜底"));
+  assert.equal(panelHtml.includes('type="checkbox"'), false, "panel must remain 100% read-only without toggles");
+
+  // 5) P1-6 & P2-2 panel security guardrails: strict origin check, control/backslash rejection, single-quote escape
+  assert.ok(panelHtml.includes("UNSAFE_URL_CHARS_RE"));
+  assert.ok(panelHtml.includes('parsed.origin === "https://www.token-matrix.com"'));
+  assert.ok(panelHtml.includes('parsed.origin === "https://token-matrix.com"'));
+  assert.ok(panelHtml.includes(".replaceAll(\"'\", \"&#39;\")"));
+});
+
+test("P1-4 regression: active non-capped subscription never fires wallet alerts (expiring / <=10% / dual), while capped+fallbackToPayg alerts wallet thresholds", async () => {
+  const mock = startMockMatrixServer();
+  const origin = await mock.listen();
+  const baseNow = Date.parse("2026-12-28T15:45:00Z");
+  const scheduler = createFakeScheduler(baseNow, 0.5);
+  workerMod.setWorkerRuntimeForTest(scheduler.overrides);
+
+  // 1) Pure subscription with status="expiring", ¥0 wallet, level=null (resolves to "low") -> ZERO wallet alert!
+  mock.setBalance(0);
+  mock.setSummaryLevelOverride(null);
+  mock.setSummarySubscription({
+    active: true,
+    planName: "Pro 订阅",
+    status: "expiring",
+    expiresAt: "2026-12-30T00:00:00Z",
+    remainingPct: 50,
+    fallbackToPayg: false,
+  });
+
+  const worker = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: origin },
+      secrets: { "wallet.readToken": mock.token },
+    }),
+  });
+
+  try {
+    let c = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c, "expiring pure sub summary");
+    assert.equal(
+      worker.host.callsOf("notifications.show").length,
+      0,
+      "expiring active subscription with ¥0 wallet must never pop wallet low/critical alert",
+    );
+
+    // 2) Dual mode with balance=50, active subscription pct=8% (<=10%) and level="low" -> ZERO wallet alert!
+    mock.setBalance(50);
+    mock.setSummaryLevelOverride("low");
+    mock.setSummarySubscription({
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 8,
+      primaryWindow: {
+        window: "5h",
+        label: "5 小时",
+        remainingPct: 8,
+        resetAt: "2026-12-28T18:00:00Z",
+      },
+      fallbackToPayg: true,
+    });
+    c = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c, "dual mode <=10% summary");
+    assert.equal(
+      worker.host.callsOf("notifications.show").length,
+      0,
+      "active non-capped dual-mode subscription with <=10% pct must never pop wallet low alert",
+    );
+
+    // Reset lastAlertLevel cleanly via healthy normal state before testing capped + fallbackToPayg transitions
+    mock.setSummaryLevelOverride("normal");
+    mock.setSummarySubscription({
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 80,
+      fallbackToPayg: true,
+    });
+    c = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c, "reset to normal");
+    assert.equal(worker.host.callsOf("notifications.show").length, 0);
+
+    // 3) Capped subscription with fallbackToPayg=true & low wallet ¥5 -> DOES pop wallet low alert
+    mock.setBalance(5);
+    mock.setSummaryLevelOverride(null); // resolveEffectiveLevel -> resolveBalanceLevel(5) = "low"
+    mock.setSummarySubscription({
+      active: true,
+      planName: "Pro 订阅",
+      status: "capped",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 0,
+      fallbackToPayg: true,
+    });
+    c = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c, "capped fallback low wallet");
+    let notifs = worker.host.callsOf("notifications.show") as Array<{ title?: string; body?: string }>;
+    assert.equal(notifs.length, 1);
+    assert.equal(notifs[0]?.title, "Token Matrix 余额偏低");
+
+    // 4) Capped subscription with fallbackToPayg=true & empty wallet ¥0 -> DOES pop wallet critical alert
+    mock.setBalance(0);
+    mock.setSummaryLevelOverride(null); // resolveEffectiveLevel -> "critical"
+    c = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c, "capped fallback empty wallet");
+    notifs = worker.host.callsOf("notifications.show") as Array<{ title?: string; body?: string }>;
+    assert.equal(notifs.length, 2);
+    assert.equal(notifs[1]?.title, "Token Matrix 余额不足");
+    assert.ok((notifs[1]?.body ?? "").includes("充值兜底"));
+  } finally {
+    await worker.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
+    mock.close();
+  }
+});
+
+test("P1-5 regression: window reset clears stale capped/expired windows and recovers status bar from sticky red", async () => {
+  const origin = "https://www.token-matrix.com";
+  const tBeforeReset = Date.parse("2026-12-28T17:30:00Z");
+  const tAfterReset = Date.parse("2026-12-28T18:05:00Z");
+
+  // Case 1: prev.status="capped" -> /summary returns status="active" -> stale 7d capped window & familyCaps dropped
+  const prevCapped = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "capped",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 60,
+      primaryWindow: { window: "7d", label: "7 天", remainingPct: 0, resetAt: "2026-12-28T18:00:00Z", capped: true },
+      windows: [
+        { window: "5h", label: "5 小时", remainingPct: 100, resetAt: "2026-12-28T22:00:00Z" },
+        { window: "7d", label: "7 天", remainingPct: 0, resetAt: "2026-12-28T18:00:00Z", capped: true },
+      ],
+      familyCaps: [{ family: "claude", label: "Claude", remainingPct: 0, capped: true, resetAt: "2026-12-28T18:00:00Z" }],
+      fallbackToPayg: false,
+    },
+    origin,
+    { nowMs: tBeforeReset },
+  )!;
+  assert.equal(workerMod.isSubscriptionCapped(prevCapped), true);
+
+  const recoveredFromStatusChange = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 60,
+      primaryWindow: { window: "5h", label: "5 小时", remainingPct: 100, resetAt: "2026-12-28T22:00:00Z" },
+      fallbackToPayg: false,
+    },
+    origin,
+    { previous: prevCapped, preserveDetailsFromPrevious: true, nowMs: tAfterReset },
+  )!;
+  assert.equal(recoveredFromStatusChange.windows.length, 0, "stale capped windows dropped on status transition");
+  assert.equal(recoveredFromStatusChange.familyCaps.length, 0, "stale capped familyCaps dropped on status transition");
+  assert.equal(workerMod.isSubscriptionCapped(recoveredFromStatusChange), false);
+
+  // Case 2: prev.status="active" with residual capped/expired 7d window -> /summary returns status="active" -> dropped cleanly
+  const prevActiveWithCapped7d = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 60,
+      primaryWindow: { window: "5h", label: "5 小时", remainingPct: 80, resetAt: "2026-12-28T22:00:00Z" },
+      windows: [
+        { window: "5h", label: "5 小时", remainingPct: 80, resetAt: "2026-12-28T22:00:00Z" },
+        { window: "7d", label: "7 天", remainingPct: 0, resetAt: "2026-12-28T18:00:00Z", capped: true },
+      ],
+      familyCaps: [{ family: "claude", label: "Claude", remainingPct: 50, resetAt: "2026-12-28T18:00:00Z" }],
+      fallbackToPayg: false,
+    },
+    origin,
+    { nowMs: tBeforeReset },
+  )!;
+  assert.equal(workerMod.isSubscriptionCapped(prevActiveWithCapped7d), true);
+
+  const recoveredSameStatus = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 60,
+      primaryWindow: { window: "5h", label: "5 小时", remainingPct: 90, resetAt: "2026-12-28T22:00:00Z" },
+      fallbackToPayg: false,
+    },
+    origin,
+    { previous: prevActiveWithCapped7d, preserveDetailsFromPrevious: true, nowMs: tAfterReset },
+  )!;
+  assert.equal(recoveredSameStatus.windows.length, 0, "stale non-primary capped/expired 7d window dropped");
+  assert.equal(recoveredSameStatus.familyCaps.length, 0, "stale familyCaps dropped alongside expired windows");
+  assert.equal(workerMod.isSubscriptionCapped(recoveredSameStatus), false);
+
+  // Case 3: E2E status bar transition from sticky red -> neutral green after 7d reset via /summary
+  const mock = startMockMatrixServer();
+  const mockOrigin = await mock.listen();
+  const tJustBeforeReset = Date.parse("2026-12-28T17:58:00Z");
+  const scheduler = createFakeScheduler(tJustBeforeReset, 0.5);
+  workerMod.setWorkerRuntimeForTest(scheduler.overrides);
+
+  mock.setBalance(0);
+  mock.setSummaryLevelOverride("normal");
+  mock.setOverviewLevelOverride("normal");
+  mock.setOverviewSubscription({
+    active: true,
+    planName: "Pro 订阅",
+    status: "capped",
+    expiresAt: "2027-01-27T00:00:00Z",
+    remainingPct: 60,
+    windows: [
+      { window: "5h", label: "5 小时", remainingPct: 100, resetAt: "2026-12-28T22:00:00Z" },
+      { window: "7d", label: "7 天", remainingPct: 0, resetAt: "2026-12-28T18:00:00Z", capped: true },
+    ],
+    fallbackToPayg: false,
+  });
+
+  const worker = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: mockOrigin },
+      secrets: { "wallet.readToken": mock.token },
+    }),
+  });
+
+  try {
+    await worker.request("wallet:panelOpened");
+    await waitFor(() => mock.getStats().overviewCalls === 1, "capped overview loaded");
+    const sbBefore = [...(worker.host.callsOf("statusBar.update") as Array<{ id?: string; text?: string; tone?: string }>)].reverse().find(
+      (x) => x.id === "tm-balance",
+    );
+    assert.equal(sbBefore?.text, "⠶ 0%");
+    assert.equal(sbBefore?.tone, "danger");
+
+    // Normal 5m poll crosses 18:00Z reset -> lands at 18:03Z and returns active /summary
+    await worker.request("wallet:panelHidden");
+    mock.setSummarySubscription({
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 60,
+      primaryWindow: { window: "5h", label: "5 小时", remainingPct: 100, resetAt: "2026-12-28T22:00:00Z" },
+      fallbackToPayg: false,
+    });
+    const c = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(
+      () => mock.getStats().summaryCalls === 1 && scheduler.scheduledDelays.length > c,
+      "post-reset summary",
+    );
+
+    const sbAfter = [...(worker.host.callsOf("statusBar.update") as Array<{ id?: string; text?: string; tone?: string }>)].reverse().find(
+      (x) => x.id === "tm-balance",
+    );
+    assert.equal(sbAfter?.text, "⠶ 100%");
+    assert.equal(sbAfter?.tone, "neutral", "status bar must recover from red after 7d window resets");
+  } finally {
+    await worker.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
+    mock.close();
+  }
+});
+
+test("P1-6 regression: URL allowlist rejects control chars, backslashes, non-standard ports, and returns canonical href", () => {
+  const origin = "https://www.token-matrix.com";
+  const nowMs = Date.parse("2026-12-28T15:00:00Z");
+
+  for (const unsafe of [
+    "https://www.token-matrix.com:8443/console/subscription",
+    "https://token-matrix.com:9443/console/subscription",
+    "https://www.token-matrix.com/console/subscription\r\nX-Test: 1",
+    "https://www.token-matrix.com/console/subscription\u0000",
+    "https://www.token-matrix.com/console/subscription\u007f",
+    "https://www.token-matrix.com/\\evil.example.com",
+    "/\\evil.example.com/phish",
+    "/console/subscription\n",
+  ]) {
+    assert.equal(workerMod.isAllowedExternalUrl(unsafe, origin), false, `isAllowedExternalUrl must reject ${JSON.stringify(unsafe)}`);
+    const sub = workerMod.normalizeSubscription(
+      { active: true, planName: "Pro 订阅", status: "active", remainingPct: 80, manageUrl: unsafe },
+      origin,
+      { nowMs },
+    )!;
+    assert.equal(
+      sub.manageUrl,
+      "https://www.token-matrix.com/console/subscription",
+      `manageUrl must fallback for ${JSON.stringify(unsafe)}`,
+    );
+  }
+
+  // Canonicalized href returned for dot-segments on trusted origin
+  const canonicalSub = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      remainingPct: 80,
+      manageUrl: "https://www.token-matrix.com/console/../console/subscription?tab=plan",
+    },
+    origin,
+    { nowMs },
+  )!;
+  assert.equal(canonicalSub.manageUrl, "https://www.token-matrix.com/console/subscription?tab=plan");
+});
+
+test("P2 regressions: /overview derives fallback primaryWindow from windows[] and buildSummary recomputes daysLeft dynamically", async () => {
+  const origin = "https://www.token-matrix.com";
+  const nowMs = Date.parse("2026-12-28T15:00:00Z");
+
+  // 1) /overview omits primaryWindow -> picks bottleneck window, breaking ties by 5h < 1d < 7d < period
+  const tieSub = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      remainingPct: 100,
+      windows: [
+        { window: "period", label: "当前周期", remainingPct: 100 },
+        { window: "7d", label: "7 天", remainingPct: 100 },
+        { window: "5h", label: "5 小时", remainingPct: 100 },
+      ],
+    },
+    origin,
+    { nowMs },
+  )!;
+  assert.equal(tieSub.primaryWindow?.window, "5h");
+
+  const bottleneckSub = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      remainingPct: 85,
+      windows: [
+        { window: "5h", label: "5 小时", remainingPct: 80 },
+        { window: "7d", label: "7 天", remainingPct: 40 },
+      ],
+    },
+    origin,
+    { nowMs },
+  )!;
+  assert.equal(bottleneckSub.primaryWindow?.window, "7d");
+  assert.equal(bottleneckSub.primaryWindow?.remainingPct, 40);
+
+  // 2) buildSummary() recomputes daysLeft dynamically from expiresAt & nowMs instead of freezing old cached daysLeft
+  const mock = startMockMatrixServer();
+  const mockOrigin = await mock.listen();
+  const scheduler = createFakeScheduler(Date.parse("2026-12-28T15:00:00Z"), 0.5);
+  workerMod.setWorkerRuntimeForTest(scheduler.overrides);
+
+  const worker = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: mockOrigin },
+      secrets: { "wallet.readToken": mock.token },
+      storage: {
+        "wallet.cache.v1": {
+          account: { nickname: "DynUser", maskedEmail: "dy***@example.com" },
+          balanceYuan: 0,
+          todayYuan: 0,
+          monthYuan: 0,
+          dailyAvgYuan: 0,
+          estDays: 0,
+          level: "normal",
+          subscription: {
+            active: true,
+            planName: "Pro 订阅",
+            status: "active",
+            expiresAt: "2027-01-27T00:00:00Z",
+            daysLeft: 30,
+            remainingPct: 82,
+            primaryWindow: null,
+            windows: [],
+            familyCaps: [],
+            fallbackToPayg: false,
+            manageUrl: `${mockOrigin}/console/subscription`,
+          },
+          models: [],
+          config: null,
+          handoffApiOrigin: null,
+          summaryEtag: null,
+          overviewEtag: null,
+          masked: false,
+          ignoredUpdateVersion: null,
+          snoozedUntilMs: 0,
+          lastOverviewAtMs: 0,
+          lastAlertLevel: "normal",
+        },
+      },
+    }),
+  });
+
+  try {
+    const initial = (await worker.request("wallet:getState")) as unknown as WalletSummary;
+    assert.equal(initial.subscription?.daysLeft, 30);
+
+    // Advance clock 28 days without any server fetch -> daysLeft dynamically becomes 2 and badge becomes 即将到期
+    scheduler.advance(28 * 86_400_000);
+    const later = (await worker.request("wallet:getState")) as unknown as WalletSummary;
+    assert.equal(later.subscription?.daysLeft, 2, "buildSummary must dynamically recompute daysLeft from expiresAt");
+    const pres = workerMod.formatStatusBarPresentation(later, scheduler.nowMs);
+    assert.equal(pres.tone, "warning");
+    assert.ok(pres.tooltip.includes("即将到期"));
+    assert.ok(pres.tooltip.includes("剩 2 天"));
+  } finally {
+    await worker.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
+    mock.close();
   }
 });

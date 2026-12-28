@@ -259,6 +259,297 @@
       flex-direction: column;
     }
     .wallet-view.hidden { display: none; }
+    .wallet-view.has-sub {
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+    }
+    .wallet-view.has-sub::-webkit-scrollbar { width: 4px; }
+    .wallet-view.has-sub::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.14);
+      border-radius: 999px;
+    }
+    .wallet-view.has-sub .hero {
+      padding-top: 10px;
+      padding-bottom: 10px;
+    }
+    .wallet-view.has-sub .models-section {
+      min-height: 128px;
+    }
+
+    /* Read-Only Subscription Section */
+    .sub-section {
+      display: none;
+      margin: 10px 14px 2px;
+      padding: 10px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      flex-shrink: 0;
+    }
+    .sub-section.show { display: block; }
+    .sub-section.state-normal { border-color: rgba(52, 211, 153, 0.24); }
+    .sub-section.state-expiring { border-color: rgba(245, 158, 11, 0.30); }
+    .sub-section.state-capped { border-color: rgba(239, 68, 68, 0.32); }
+    .sub-section.state-expired { border-color: var(--border); }
+
+    .sub-eyebrow-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 3px;
+    }
+    .sub-eyebrow {
+      font-size: 10.5px;
+      color: var(--muted);
+      letter-spacing: 0.01em;
+      flex-shrink: 0;
+    }
+    .sub-expiry {
+      font-size: 10.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .sub-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .sub-plan-name {
+      font-size: 13.5px;
+      font-weight: 650;
+      letter-spacing: -0.015em;
+      color: var(--fg);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .sub-badge {
+      display: inline-flex;
+      align-items: center;
+      height: 18px;
+      padding: 0 6px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      font-size: 10.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .sub-badge.is-normal {
+      color: var(--green-hi);
+      background: rgba(16, 185, 129, 0.12);
+      border-color: rgba(52, 211, 153, 0.28);
+    }
+    html.light .sub-badge.is-normal {
+      color: #047857;
+      background: rgba(7, 193, 96, 0.11);
+      border-color: rgba(5, 150, 105, 0.24);
+    }
+    .sub-badge.is-expiring {
+      color: var(--warn);
+      background: rgba(245, 158, 11, 0.12);
+      border-color: rgba(245, 158, 11, 0.30);
+    }
+    html.light .sub-badge.is-expiring {
+      color: #b45309;
+      background: rgba(245, 158, 11, 0.13);
+      border-color: rgba(180, 83, 9, 0.24);
+    }
+    .sub-badge.is-capped {
+      color: var(--danger);
+      background: rgba(239, 68, 68, 0.12);
+      border-color: rgba(239, 68, 68, 0.30);
+    }
+    html.light .sub-badge.is-capped {
+      color: #dc2626;
+      background: rgba(239, 68, 68, 0.10);
+      border-color: rgba(220, 38, 38, 0.24);
+    }
+    .sub-badge.is-expired {
+      color: var(--muted);
+      background: var(--hover);
+      border-color: var(--border);
+    }
+
+    .sub-alert {
+      display: none;
+      margin: 0 0 8px;
+      padding: 5px 8px;
+      border-radius: 5px;
+      font-size: 11px;
+      line-height: 1.4;
+    }
+    .sub-alert.show { display: block; }
+    .sub-alert.is-warn {
+      color: var(--warn);
+      background: rgba(245, 158, 11, 0.10);
+    }
+    html.light .sub-alert.is-warn { color: #92400e; }
+    .sub-alert.is-danger {
+      color: var(--danger);
+      background: rgba(239, 68, 68, 0.10);
+    }
+    html.light .sub-alert.is-danger { color: #b91c1c; }
+    .sub-alert.is-muted {
+      color: var(--muted);
+      background: var(--hover);
+    }
+
+    .sub-bars {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .sub-bars.hidden { display: none; }
+    .sub-bar-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .sub-bar-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .sub-bar-left {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .sub-bar-label {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--fg);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .sub-bar-reset {
+      font-size: 10.5px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums;
+    }
+    .sub-bar-pct {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 550;
+      color: var(--fg);
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+    .sub-bar-pct.is-warn { color: var(--warn); }
+    .sub-bar-pct.is-danger { color: var(--danger); }
+    .sub-bar-pct.is-muted { color: var(--muted); }
+    html.light .sub-bar-pct.is-warn { color: #b45309; }
+    html.light .sub-bar-pct.is-danger { color: #dc2626; }
+    .sub-track {
+      height: 3.5px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+    }
+    .sub-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--green);
+      transition: width 0.26s ease;
+    }
+    .sub-fill.is-warn { background: var(--warn); }
+    .sub-fill.is-danger { background: var(--danger); }
+
+    .sub-caps {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px dashed var(--border);
+    }
+    .sub-caps.show { display: flex; }
+    .sub-caps-title {
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+    .sub-cap-name {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--fg);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .sub-cap-meta {
+      font-size: 10.5px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .sub-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--border);
+    }
+    .sub-fallback {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: var(--muted);
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .sub-fallback-dot {
+      width: 5.5px;
+      height: 5.5px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--muted);
+      opacity: 0.65;
+    }
+    .sub-fallback-dot.is-on {
+      background: var(--green);
+      opacity: 1;
+    }
+    .sub-manage-link {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--fg);
+      text-decoration: none;
+      white-space: nowrap;
+      flex-shrink: 0;
+      padding: 1px 4px;
+      margin-right: -4px;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .sub-manage-link:hover {
+      background: var(--hover);
+      color: var(--green-hi);
+    }
+    html.light .sub-manage-link:hover { color: #047857; }
 
     /* Non-destructive In-Place Account Switch Bar */
     .switch-bar {
@@ -1094,6 +1385,27 @@
         </div>
       </div>
 
+      <section id="subscription-section" class="sub-section" aria-label="当前订阅">
+        <div class="sub-eyebrow-row">
+          <span class="sub-eyebrow">当前订阅</span>
+          <span id="sub-expiry" class="sub-expiry"></span>
+        </div>
+        <div class="sub-title-row">
+          <span id="sub-plan-name" class="sub-plan-name"></span>
+          <span id="sub-badge" class="sub-badge is-normal">正常</span>
+        </div>
+        <p id="sub-alert" class="sub-alert" role="status"></p>
+        <div id="sub-windows" class="sub-bars"></div>
+        <div id="sub-family-caps" class="sub-caps"></div>
+        <div class="sub-foot">
+          <span id="sub-fallback" class="sub-fallback">
+            <span id="sub-fallback-dot" class="sub-fallback-dot" aria-hidden="true"></span>
+            <span id="sub-fallback-text">超额使用：已关闭</span>
+          </span>
+          <a id="sub-manage-link" class="sub-manage-link" href="https://www.token-matrix.com/console/subscription">管理订阅 ›</a>
+        </div>
+      </section>
+
       <section class="hero">
         <div id="balance-title" class="hero-label">可用余额</div>
         <div class="hero-main">
@@ -1360,7 +1672,8 @@
         .replaceAll("&", "&amp;")
         .replaceAll("<", "&lt;")
         .replaceAll(">", "&gt;")
-        .replaceAll('"', "&quot;");
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#39;");
     }
 
     function maskEmailText(email) {
@@ -1381,29 +1694,349 @@
       return name || email;
     }
 
-    async function openExternalSafe(url) {
+    const UNSAFE_URL_CHARS_RE = /[\u0000-\u001f\u007f\\]/;
+
+    function resolveSafeExternalUrl(rawUrl, fallbackOrigin) {
+      if (typeof rawUrl !== "string") {
+        return { ok: false, reason: "invalid" };
+      }
+      const trimmed = rawUrl.trim();
+      if (!trimmed) {
+        return { ok: false, reason: "invalid" };
+      }
+      if (UNSAFE_URL_CHARS_RE.test(trimmed)) {
+        return { ok: false, reason: "blocked" };
+      }
       let parsed;
       try {
-        parsed = new URL(url);
+        parsed = new URL(trimmed);
       } catch {
-        showToast("链接地址无效");
-        return { opened: false, reason: "invalid" };
+        return { ok: false, reason: "invalid" };
       }
-      const configuredOrigin = current && current.apiOrigin ? current.apiOrigin : "https://www.token-matrix.com";
+      if (parsed.username || parsed.password) {
+        return { ok: false, reason: "blocked" };
+      }
+      const isSafeScheme =
+        parsed.protocol === "https:" ||
+        (parsed.protocol === "http:" &&
+          (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost"));
+      if (!isSafeScheme) {
+        return { ok: false, reason: "blocked" };
+      }
+      let configuredOrigin = "https://www.token-matrix.com";
+      const rawOrigin = fallbackOrigin || (current && current.apiOrigin ? current.apiOrigin : "");
+      if (typeof rawOrigin === "string" && rawOrigin.trim() && !UNSAFE_URL_CHARS_RE.test(rawOrigin)) {
+        try {
+          const cfgParsed = new URL(rawOrigin.trim());
+          const cfgSafe =
+            cfgParsed.protocol === "https:" ||
+            (cfgParsed.protocol === "http:" &&
+              (cfgParsed.hostname === "127.0.0.1" || cfgParsed.hostname === "localhost"));
+          if (cfgSafe && !cfgParsed.username && !cfgParsed.password) {
+            configuredOrigin = cfgParsed.origin;
+          }
+        } catch {
+          // keep default
+        }
+      }
       const isOfficial =
-        parsed.protocol === "https:" &&
-        (parsed.hostname === "www.token-matrix.com" || parsed.hostname === "token-matrix.com");
+        parsed.origin === "https://www.token-matrix.com" ||
+        parsed.origin === "https://token-matrix.com";
       const isConfigured = parsed.origin === configuredOrigin;
       if (!isOfficial && !isConfigured) {
-        showToast("已拦截非官网域名链接");
-        return { opened: false, reason: "blocked" };
+        return { ok: false, reason: "blocked" };
+      }
+      return { ok: true, href: parsed.href };
+    }
+
+    async function openExternalSafe(url) {
+      const checked = resolveSafeExternalUrl(url);
+      if (!checked.ok) {
+        showToast(checked.reason === "invalid" ? "链接地址无效" : "已拦截非官网域名链接");
+        return { opened: false, reason: checked.reason };
       }
       if (window.orca && window.orca.shell && typeof window.orca.shell.openExternal === "function") {
-        const res = await window.orca.shell.openExternal(url);
+        const res = await window.orca.shell.openExternal(checked.href);
         return { opened: Boolean(res && res.opened), reason: res ? res.reason : undefined };
       }
-      window.open(url, "_blank", "noopener,noreferrer");
+      window.open(checked.href, "_blank", "noopener,noreferrer");
       return { opened: true };
+    }
+
+    function clampPct(v) {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return 0;
+      return Math.max(0, Math.min(100, Math.round(n)));
+    }
+
+    function isSubActive(sub) {
+      if (!sub || !sub.active) return false;
+      return (
+        sub.status !== "expired" &&
+        sub.status !== "revoking" &&
+        sub.status !== "revoked" &&
+        sub.status !== "suspended"
+      );
+    }
+
+    function isSubCapped(sub) {
+      if (!isSubActive(sub)) return false;
+      if (sub.status === "capped" || sub.status === "exhausted") return true;
+      if (clampPct(sub.remainingPct) <= 0) return true;
+      if (sub.primaryWindow && (sub.primaryWindow.capped || clampPct(sub.primaryWindow.remainingPct) <= 0)) {
+        return true;
+      }
+      if (Array.isArray(sub.windows) && sub.windows.some((w) => w && (w.capped || clampPct(w.remainingPct) <= 0))) {
+        return true;
+      }
+      return false;
+    }
+
+    function computeSubDaysLeft(sub) {
+      if (!sub) return null;
+      if (sub.expiresAt) {
+        const expMs = Date.parse(sub.expiresAt);
+        if (Number.isFinite(expMs)) {
+          const diff = expMs - Date.now();
+          return diff <= 0 ? 0 : Math.ceil(diff / 86_400_000);
+        }
+      }
+      if (typeof sub.daysLeft === "number" && Number.isFinite(sub.daysLeft)) {
+        return Math.max(0, Math.floor(sub.daysLeft));
+      }
+      return null;
+    }
+
+    function formatShortDate(iso) {
+      if (!iso) return "";
+      const ms = Date.parse(iso);
+      if (!Number.isFinite(ms)) return "";
+      const d = new Date(ms);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      return y + "-" + m + "-" + day;
+    }
+
+    function formatResetCountdownText(resetAt) {
+      if (!resetAt) return "";
+      const targetMs = Date.parse(resetAt);
+      if (!Number.isFinite(targetMs)) return "";
+      const diffMs = targetMs - Date.now();
+      if (diffMs <= 0) return "即将重置";
+      const totalMin = Math.ceil(diffMs / 60_000);
+      if (totalMin < 60) return totalMin + " 分钟后重置";
+      if (totalMin < 24 * 60) {
+        const h = Math.floor(totalMin / 60);
+        const m = totalMin % 60;
+        return m > 0 ? h + " 小时 " + m + " 分后重置" : h + " 小时后重置";
+      }
+      const d = Math.floor(totalMin / (24 * 60));
+      const h = Math.floor((totalMin % (24 * 60)) / 60);
+      return h > 0 ? d + " 天 " + h + " 小时后重置" : d + " 天后重置";
+    }
+
+    function getSubBadge(sub) {
+      if (!sub.active || sub.status === "expired") {
+        return { kind: "expired", label: "已到期" };
+      }
+      if (sub.status === "revoking" || sub.status === "revoked") {
+        return { kind: "expired", label: "已终止" };
+      }
+      if (sub.status === "suspended") {
+        return { kind: "expired", label: "已停用" };
+      }
+      if (isSubCapped(sub)) {
+        return { kind: "capped", label: "已触顶" };
+      }
+      const daysLeft = computeSubDaysLeft(sub);
+      if (sub.status === "expiring" || (daysLeft !== null && daysLeft <= 3)) {
+        return { kind: "expiring", label: "即将到期" };
+      }
+      return { kind: "normal", label: "正常" };
+    }
+
+    function familyDotColor(family) {
+      const f = String(family || "").toLowerCase();
+      if (f === "claude") return "#10b981";
+      if (f === "gpt" || f === "openai") return "#3b82f6";
+      if (f === "gemini") return "#f59e0b";
+      return "#8b5cf6";
+    }
+
+    function renderSubscription(s) {
+      const sec = $("subscription-section");
+      const walletView = $("wallet-view");
+      const sub = s && s.subscription ? s.subscription : null;
+      if (!sub) {
+        sec.classList.remove("show", "state-normal", "state-expiring", "state-capped", "state-expired");
+        walletView.classList.remove("has-sub");
+        return;
+      }
+
+      const active = isSubActive(sub);
+      const capped = isSubCapped(sub);
+      const badge = getSubBadge(sub);
+      const daysLeft = computeSubDaysLeft(sub);
+      const expDate = formatShortDate(sub.expiresAt);
+
+      sec.classList.remove("state-normal", "state-expiring", "state-capped", "state-expired");
+      sec.classList.add("show", "state-" + badge.kind);
+      walletView.classList.add("has-sub");
+
+      $("sub-plan-name").textContent = sub.planName || "当前订阅";
+      const badgeEl = $("sub-badge");
+      badgeEl.textContent = badge.label;
+      badgeEl.className = "sub-badge is-" + badge.kind;
+
+      let expiryText = "";
+      if (!active) {
+        expiryText = expDate ? expDate + " 已结束" : "已结束";
+      } else if (expDate && daysLeft !== null) {
+        expiryText = daysLeft === 0
+          ? expDate + " · 今日到期"
+          : expDate + " · 剩 " + daysLeft + " 天";
+      } else if (daysLeft !== null) {
+        expiryText = daysLeft === 0 ? "今日到期" : "剩 " + daysLeft + " 天";
+      } else if (expDate) {
+        expiryText = expDate + " 到期";
+      }
+      $("sub-expiry").textContent = expiryText;
+
+      const alertEl = $("sub-alert");
+      let alertMsg = "";
+      let alertTone = "is-muted";
+      if (capped) {
+        if (sub.fallbackToPayg && s.balanceYuan > 0) {
+          alertMsg = "订阅额度已触顶，正由模型钱包超额兜底";
+          alertTone = "is-warn";
+        } else if (sub.fallbackToPayg) {
+          alertMsg = "订阅额度已触顶，模型钱包余额为 ¥0，请充值兜底或等待重置";
+          alertTone = "is-danger";
+        } else {
+          alertMsg = "订阅额度已触顶，可等待窗口重置或前往官网开启超额使用";
+          alertTone = "is-danger";
+        }
+      } else if (!active) {
+        alertMsg = "订阅已结束，当前自动恢复模型钱包按量计费";
+        alertTone = "is-muted";
+      }
+      alertEl.textContent = alertMsg;
+      alertEl.className = alertMsg ? "sub-alert show " + alertTone : "sub-alert";
+
+      const winContainer = $("sub-windows");
+      let displayWindows = [];
+      if (active) {
+        if (Array.isArray(sub.windows) && sub.windows.length > 0) {
+          displayWindows = sub.windows;
+        } else if (sub.primaryWindow) {
+          displayWindows.push(sub.primaryWindow);
+          if (sub.primaryWindow.window !== "period") {
+            displayWindows.push({
+              window: "period",
+              label: "当前周期",
+              remainingPct: clampPct(sub.remainingPct),
+              resetAt: null,
+            });
+          }
+        } else {
+          displayWindows.push({
+            window: "period",
+            label: "当前周期",
+            remainingPct: clampPct(sub.remainingPct),
+            resetAt: null,
+          });
+        }
+      }
+
+      if (displayWindows.length === 0) {
+        winContainer.classList.add("hidden");
+        winContainer.innerHTML = "";
+      } else {
+        winContainer.classList.remove("hidden");
+        winContainer.innerHTML = displayWindows.map((w) => {
+          const pct = clampPct(w.remainingPct);
+          const resetText = formatResetCountdownText(w.resetAt);
+          const toneClass = s.masked
+            ? "is-muted"
+            : pct <= 0 || w.capped
+              ? "is-danger"
+              : pct <= 15
+                ? "is-warn"
+                : "";
+          const fillClass = pct <= 0 || w.capped ? "is-danger" : pct <= 15 ? "is-warn" : "";
+          const pctLabel = s.masked ? "--" : "剩余 " + pct + "%";
+          return `
+            <div class="sub-bar-row">
+              <div class="sub-bar-top">
+                <span class="sub-bar-left">
+                  <span class="sub-bar-label">${escapeHtml(w.label || w.window || "周期额度")}</span>
+                  ${resetText ? `<span class="sub-bar-reset">${escapeHtml(resetText)}</span>` : ""}
+                </span>
+                <span class="sub-bar-pct ${toneClass}">${pctLabel}</span>
+              </div>
+              <div class="sub-track"><div class="sub-fill ${fillClass}" style="width:${s.masked ? 0 : pct}%"></div></div>
+            </div>
+          `;
+        }).join("");
+      }
+
+      const capsEl = $("sub-family-caps");
+      const caps = active && Array.isArray(sub.familyCaps) ? sub.familyCaps : [];
+      if (caps.length === 0) {
+        capsEl.classList.remove("show");
+        capsEl.innerHTML = "";
+      } else {
+        capsEl.classList.add("show");
+        const rowsHtml = caps.map((c) => {
+          const pct = clampPct(c.remainingPct);
+          const isCapHit = Boolean(c.capped || pct <= 0);
+          const dotColor = familyDotColor(c.family);
+          const metaParts = [];
+          if (typeof c.capPct === "number" && c.capPct > 0) {
+            metaParts.push("上限 " + clampPct(c.capPct) + "%");
+          }
+          const resetText = formatResetCountdownText(c.resetAt);
+          if (resetText) metaParts.push(resetText);
+          const metaText = metaParts.join(" · ");
+          const toneClass = s.masked
+            ? "is-muted"
+            : isCapHit
+              ? "is-danger"
+              : pct <= 15
+                ? "is-warn"
+                : "";
+          const pctLabel = s.masked ? "--" : isCapHit ? "已触顶" : "剩余 " + pct + "%";
+          const barColor = isCapHit ? "var(--danger)" : pct <= 15 ? "var(--warn)" : dotColor;
+          return `
+            <div class="sub-bar-row">
+              <div class="sub-bar-top">
+                <span class="sub-bar-left">
+                  <span class="sub-cap-name"><span class="dot" style="background:${dotColor}"></span>${escapeHtml(c.label || c.family)}</span>
+                  ${metaText ? `<span class="sub-cap-meta">${escapeHtml(metaText)}</span>` : ""}
+                </span>
+                <span class="sub-bar-pct ${toneClass}">${pctLabel}</span>
+              </div>
+              <div class="mbar"><div class="mbar-fill" style="width:${s.masked ? 0 : pct}%;background:${barColor}"></div></div>
+            </div>
+          `;
+        }).join("");
+        capsEl.innerHTML = '<div class="sub-caps-title">模型系列上限</div>' + rowsHtml;
+      }
+
+      const fallbackOn = Boolean(sub.fallbackToPayg);
+      $("sub-fallback-dot").classList.toggle("is-on", fallbackOn);
+      $("sub-fallback-text").textContent = fallbackOn ? "超额使用：已开启" : "超额使用：已关闭";
+
+      const fallbackBase = resolveSafeExternalUrl(
+        (s.apiOrigin || "https://www.token-matrix.com") + "/console/subscription",
+        s.apiOrigin,
+      );
+      const fallbackManageUrl = fallbackBase.ok
+        ? fallbackBase.href
+        : "https://www.token-matrix.com/console/subscription";
+      const checkedManage = resolveSafeExternalUrl(sub.manageUrl, s.apiOrigin);
+      $("sub-manage-link").href = checkedManage.ok ? checkedManage.href : fallbackManageUrl;
     }
 
     function updateScrollFade() {
@@ -1423,8 +2056,14 @@
       const busy = Boolean(s.refreshing || s.updatingPlugin || applyingUpdateLocal);
       $("sync-bar").classList.toggle("active", busy);
 
-      $("recharge-link").href = cfg.links.walletUrl;
-      $("models-more").href = cfg.links.usageUrl;
+      const checkedWallet = resolveSafeExternalUrl(cfg.links.walletUrl, s.apiOrigin);
+      $("recharge-link").href = checkedWallet.ok
+        ? checkedWallet.href
+        : "https://www.token-matrix.com/console/wallet";
+      const checkedUsage = resolveSafeExternalUrl(cfg.links.usageUrl, s.apiOrigin);
+      $("models-more").href = checkedUsage.ok
+        ? checkedUsage.href
+        : "https://www.token-matrix.com/console/usage?tab=detail";
 
       const signedOut = s.authStatus !== "signed_in";
       $("brand-bar").style.display = signedOut ? "none" : "flex";
@@ -1435,6 +2074,8 @@
         setAccountMenuOpen(false);
         $("switch-bar").classList.remove("show");
         $("update-bar").classList.remove("show");
+        $("subscription-section").classList.remove("show", "state-normal", "state-expiring", "state-capped", "state-expired");
+        $("wallet-view").classList.remove("has-sub");
         switchManualExpanded = false;
         $("sw-manual-form").classList.remove("show");
         $("sw-manual-input").value = "";
@@ -1516,20 +2157,33 @@
         updBar.classList.remove("show");
       }
 
-      $("balance-title").textContent = cfg.labels.balanceTitle;
+      renderSubscription(s);
+
+      const hasSubObj = Boolean(s.subscription);
+      const hasActiveSub = isSubActive(s.subscription);
+      const activeSubCapped = isSubCapped(s.subscription);
+      const defaultBalanceTitle = cfg.labels.balanceTitle || "可用余额";
+      $("balance-title").textContent =
+        hasSubObj && defaultBalanceTitle === "可用余额" ? "模型钱包" : defaultBalanceTitle;
       $("recharge-label").textContent = cfg.labels.rechargeCta;
 
       const balEl = $("balance-val");
       balEl.textContent = s.masked ? "****" : fmtMoney(s.balanceYuan);
       balEl.classList.toggle("updating", Boolean(s.refreshing));
-      balEl.classList.toggle("is-critical", !s.masked && s.level === "critical");
-      balEl.classList.toggle("is-low", !s.masked && s.level === "low");
+      const highlightWalletCritical =
+        !s.masked &&
+        (!hasActiveSub
+          ? s.level === "critical"
+          : Boolean(activeSubCapped && s.subscription && s.subscription.fallbackToPayg && s.balanceYuan <= 0));
+      const highlightWalletLow = !s.masked && !hasActiveSub && s.level === "low";
+      balEl.classList.toggle("is-critical", highlightWalletCritical);
+      balEl.classList.toggle("is-low", highlightWalletLow);
 
       const subEl = $("hero-sub");
       if (s.masked) {
         subEl.textContent = "已隐藏金额";
       } else if (s.balanceYuan <= 0) {
-        subEl.textContent = "充值后即可开始使用";
+        subEl.textContent = hasActiveSub ? "可充值用于超额兜底" : "充值后即可开始使用";
       } else if (s.dailyAvgYuan > 0.01) {
         subEl.textContent = s.estDays > 0
           ? "按日均 " + fmtMoney(s.dailyAvgYuan) + "，预计可用约 " + s.estDays + " 天"
@@ -1594,6 +2248,15 @@
       }
     }
 
+    $("sub-manage-link").addEventListener("click", (e) => {
+      e.preventDefault();
+      if (current && current.subscription) {
+        const target =
+          current.subscription.manageUrl ||
+          (current.apiOrigin || "https://www.token-matrix.com") + "/console/subscription";
+        void openExternalSafe(target);
+      }
+    });
     $("recharge-link").addEventListener("click", (e) => {
       e.preventDefault();
       if (current) void openExternalSafe(current.config.links.walletUrl);
@@ -1613,21 +2276,12 @@
     });
     $("btn-copy-link").addEventListener("click", () => {
       if (!current) return;
-      const inviteUrl = current.config.invite.inviteUrl;
-      try {
-        const parsed = new URL(inviteUrl);
-        const isOfficial =
-          parsed.protocol === "https:" &&
-          (parsed.hostname === "www.token-matrix.com" || parsed.hostname === "token-matrix.com");
-        if (!isOfficial && parsed.origin !== current.apiOrigin) {
-          showToast("已拦截非官网邀请链接");
-          return;
-        }
-      } catch {
-        showToast("邀请链接无效");
+      const checkedInvite = resolveSafeExternalUrl(current.config.invite.inviteUrl, current.apiOrigin);
+      if (!checkedInvite.ok) {
+        showToast(checkedInvite.reason === "invalid" ? "邀请链接无效" : "已拦截非官网邀请链接");
         return;
       }
-      copyText(inviteUrl, "邀请链接");
+      copyText(checkedInvite.href, "邀请链接");
     });
 
     $("btn-upd-now").addEventListener("click", async () => {
@@ -1883,7 +2537,19 @@
         void window.orca.plugin.request("wallet:panelOpened").then(render).catch(() => {});
       }
     });
+    const countdownRefreshTimer = setInterval(() => {
+      if (
+        !document.hidden &&
+        current &&
+        current.authStatus === "signed_in" &&
+        current.subscription &&
+        isSubActive(current.subscription)
+      ) {
+        renderSubscription(current);
+      }
+    }, 60_000);
     window.addEventListener("pagehide", () => {
+      clearInterval(countdownRefreshTimer);
       if (window.orca) {
         void window.orca.plugin.request("wallet:panelHidden").catch(() => {});
       }
