@@ -1672,7 +1672,8 @@
         .replaceAll("&", "&amp;")
         .replaceAll("<", "&lt;")
         .replaceAll(">", "&gt;")
-        .replaceAll('"', "&quot;");
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#39;");
     }
 
     function maskEmailText(email) {
@@ -1693,40 +1694,72 @@
       return name || email;
     }
 
-    async function openExternalSafe(url) {
+    const UNSAFE_URL_CHARS_RE = /[\u0000-\u001f\u007f\\]/;
+
+    function resolveSafeExternalUrl(rawUrl, fallbackOrigin) {
+      if (typeof rawUrl !== "string") {
+        return { ok: false, reason: "invalid" };
+      }
+      const trimmed = rawUrl.trim();
+      if (!trimmed) {
+        return { ok: false, reason: "invalid" };
+      }
+      if (UNSAFE_URL_CHARS_RE.test(trimmed)) {
+        return { ok: false, reason: "blocked" };
+      }
       let parsed;
       try {
-        parsed = new URL(url);
+        parsed = new URL(trimmed);
       } catch {
-        showToast("链接地址无效");
-        return { opened: false, reason: "invalid" };
+        return { ok: false, reason: "invalid" };
       }
       if (parsed.username || parsed.password) {
-        showToast("已拦截非官网域名链接");
-        return { opened: false, reason: "blocked" };
+        return { ok: false, reason: "blocked" };
       }
       const isSafeScheme =
         parsed.protocol === "https:" ||
         (parsed.protocol === "http:" &&
           (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost"));
       if (!isSafeScheme) {
-        showToast("已拦截非官网域名链接");
-        return { opened: false, reason: "blocked" };
+        return { ok: false, reason: "blocked" };
       }
-      const configuredOrigin = current && current.apiOrigin ? current.apiOrigin : "https://www.token-matrix.com";
+      let configuredOrigin = "https://www.token-matrix.com";
+      const rawOrigin = fallbackOrigin || (current && current.apiOrigin ? current.apiOrigin : "");
+      if (typeof rawOrigin === "string" && rawOrigin.trim() && !UNSAFE_URL_CHARS_RE.test(rawOrigin)) {
+        try {
+          const cfgParsed = new URL(rawOrigin.trim());
+          const cfgSafe =
+            cfgParsed.protocol === "https:" ||
+            (cfgParsed.protocol === "http:" &&
+              (cfgParsed.hostname === "127.0.0.1" || cfgParsed.hostname === "localhost"));
+          if (cfgSafe && !cfgParsed.username && !cfgParsed.password) {
+            configuredOrigin = cfgParsed.origin;
+          }
+        } catch {
+          // keep default
+        }
+      }
       const isOfficial =
-        parsed.protocol === "https:" &&
-        (parsed.hostname === "www.token-matrix.com" || parsed.hostname === "token-matrix.com");
+        parsed.origin === "https://www.token-matrix.com" ||
+        parsed.origin === "https://token-matrix.com";
       const isConfigured = parsed.origin === configuredOrigin;
       if (!isOfficial && !isConfigured) {
-        showToast("已拦截非官网域名链接");
-        return { opened: false, reason: "blocked" };
+        return { ok: false, reason: "blocked" };
+      }
+      return { ok: true, href: parsed.href };
+    }
+
+    async function openExternalSafe(url) {
+      const checked = resolveSafeExternalUrl(url);
+      if (!checked.ok) {
+        showToast(checked.reason === "invalid" ? "链接地址无效" : "已拦截非官网域名链接");
+        return { opened: false, reason: checked.reason };
       }
       if (window.orca && window.orca.shell && typeof window.orca.shell.openExternal === "function") {
-        const res = await window.orca.shell.openExternal(url);
+        const res = await window.orca.shell.openExternal(checked.href);
         return { opened: Boolean(res && res.opened), reason: res ? res.reason : undefined };
       }
-      window.open(url, "_blank", "noopener,noreferrer");
+      window.open(checked.href, "_blank", "noopener,noreferrer");
       return { opened: true };
     }
 
@@ -1761,15 +1794,17 @@
 
     function computeSubDaysLeft(sub) {
       if (!sub) return null;
+      if (sub.expiresAt) {
+        const expMs = Date.parse(sub.expiresAt);
+        if (Number.isFinite(expMs)) {
+          const diff = expMs - Date.now();
+          return diff <= 0 ? 0 : Math.ceil(diff / 86_400_000);
+        }
+      }
       if (typeof sub.daysLeft === "number" && Number.isFinite(sub.daysLeft)) {
         return Math.max(0, Math.floor(sub.daysLeft));
       }
-      if (!sub.expiresAt) return null;
-      const expMs = Date.parse(sub.expiresAt);
-      if (!Number.isFinite(expMs)) return null;
-      const diff = expMs - Date.now();
-      if (diff <= 0) return 0;
-      return Math.ceil(diff / 86_400_000);
+      return null;
     }
 
     function formatShortDate(iso) {
@@ -1993,8 +2028,15 @@
       $("sub-fallback-dot").classList.toggle("is-on", fallbackOn);
       $("sub-fallback-text").textContent = fallbackOn ? "超额使用：已开启" : "超额使用：已关闭";
 
-      const fallbackManageUrl = (s.apiOrigin || "https://www.token-matrix.com") + "/console/subscription";
-      $("sub-manage-link").href = sub.manageUrl || fallbackManageUrl;
+      const fallbackBase = resolveSafeExternalUrl(
+        (s.apiOrigin || "https://www.token-matrix.com") + "/console/subscription",
+        s.apiOrigin,
+      );
+      const fallbackManageUrl = fallbackBase.ok
+        ? fallbackBase.href
+        : "https://www.token-matrix.com/console/subscription";
+      const checkedManage = resolveSafeExternalUrl(sub.manageUrl, s.apiOrigin);
+      $("sub-manage-link").href = checkedManage.ok ? checkedManage.href : fallbackManageUrl;
     }
 
     function updateScrollFade() {
@@ -2014,8 +2056,14 @@
       const busy = Boolean(s.refreshing || s.updatingPlugin || applyingUpdateLocal);
       $("sync-bar").classList.toggle("active", busy);
 
-      $("recharge-link").href = cfg.links.walletUrl;
-      $("models-more").href = cfg.links.usageUrl;
+      const checkedWallet = resolveSafeExternalUrl(cfg.links.walletUrl, s.apiOrigin);
+      $("recharge-link").href = checkedWallet.ok
+        ? checkedWallet.href
+        : "https://www.token-matrix.com/console/wallet";
+      const checkedUsage = resolveSafeExternalUrl(cfg.links.usageUrl, s.apiOrigin);
+      $("models-more").href = checkedUsage.ok
+        ? checkedUsage.href
+        : "https://www.token-matrix.com/console/usage?tab=detail";
 
       const signedOut = s.authStatus !== "signed_in";
       $("brand-bar").style.display = signedOut ? "none" : "flex";
@@ -2228,21 +2276,12 @@
     });
     $("btn-copy-link").addEventListener("click", () => {
       if (!current) return;
-      const inviteUrl = current.config.invite.inviteUrl;
-      try {
-        const parsed = new URL(inviteUrl);
-        const isOfficial =
-          parsed.protocol === "https:" &&
-          (parsed.hostname === "www.token-matrix.com" || parsed.hostname === "token-matrix.com");
-        if (!isOfficial && parsed.origin !== current.apiOrigin) {
-          showToast("已拦截非官网邀请链接");
-          return;
-        }
-      } catch {
-        showToast("邀请链接无效");
+      const checkedInvite = resolveSafeExternalUrl(current.config.invite.inviteUrl, current.apiOrigin);
+      if (!checkedInvite.ok) {
+        showToast(checkedInvite.reason === "invalid" ? "邀请链接无效" : "已拦截非官网邀请链接");
         return;
       }
-      copyText(inviteUrl, "邀请链接");
+      copyText(checkedInvite.href, "邀请链接");
     });
 
     $("btn-upd-now").addEventListener("click", async () => {

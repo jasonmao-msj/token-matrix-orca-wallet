@@ -3384,4 +3384,419 @@ test("v1.3.0 static contract guardrails: zero permission drift, version lockstep
   assert.ok(panelHtml.includes("超额使用：已关闭"));
   assert.ok(panelHtml.includes("可充值用于超额兜底"));
   assert.equal(panelHtml.includes('type="checkbox"'), false, "panel must remain 100% read-only without toggles");
+
+  // 5) P1-6 & P2-2 panel security guardrails: strict origin check, control/backslash rejection, single-quote escape
+  assert.ok(panelHtml.includes("UNSAFE_URL_CHARS_RE"));
+  assert.ok(panelHtml.includes('parsed.origin === "https://www.token-matrix.com"'));
+  assert.ok(panelHtml.includes('parsed.origin === "https://token-matrix.com"'));
+  assert.ok(panelHtml.includes(".replaceAll(\"'\", \"&#39;\")"));
+});
+
+test("P1-4 regression: active non-capped subscription never fires wallet alerts (expiring / <=10% / dual), while capped+fallbackToPayg alerts wallet thresholds", async () => {
+  const mock = startMockMatrixServer();
+  const origin = await mock.listen();
+  const baseNow = Date.parse("2026-12-28T15:45:00Z");
+  const scheduler = createFakeScheduler(baseNow, 0.5);
+  workerMod.setWorkerRuntimeForTest(scheduler.overrides);
+
+  // 1) Pure subscription with status="expiring", ¥0 wallet, level=null (resolves to "low") -> ZERO wallet alert!
+  mock.setBalance(0);
+  mock.setSummaryLevelOverride(null);
+  mock.setSummarySubscription({
+    active: true,
+    planName: "Pro 订阅",
+    status: "expiring",
+    expiresAt: "2026-12-30T00:00:00Z",
+    remainingPct: 50,
+    fallbackToPayg: false,
+  });
+
+  const worker = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: origin },
+      secrets: { "wallet.readToken": mock.token },
+    }),
+  });
+
+  try {
+    let c = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c, "expiring pure sub summary");
+    assert.equal(
+      worker.host.callsOf("notifications.show").length,
+      0,
+      "expiring active subscription with ¥0 wallet must never pop wallet low/critical alert",
+    );
+
+    // 2) Dual mode with balance=50, active subscription pct=8% (<=10%) and level="low" -> ZERO wallet alert!
+    mock.setBalance(50);
+    mock.setSummaryLevelOverride("low");
+    mock.setSummarySubscription({
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 8,
+      primaryWindow: {
+        window: "5h",
+        label: "5 小时",
+        remainingPct: 8,
+        resetAt: "2026-12-28T18:00:00Z",
+      },
+      fallbackToPayg: true,
+    });
+    c = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c, "dual mode <=10% summary");
+    assert.equal(
+      worker.host.callsOf("notifications.show").length,
+      0,
+      "active non-capped dual-mode subscription with <=10% pct must never pop wallet low alert",
+    );
+
+    // Reset lastAlertLevel cleanly via healthy normal state before testing capped + fallbackToPayg transitions
+    mock.setSummaryLevelOverride("normal");
+    mock.setSummarySubscription({
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 80,
+      fallbackToPayg: true,
+    });
+    c = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c, "reset to normal");
+    assert.equal(worker.host.callsOf("notifications.show").length, 0);
+
+    // 3) Capped subscription with fallbackToPayg=true & low wallet ¥5 -> DOES pop wallet low alert
+    mock.setBalance(5);
+    mock.setSummaryLevelOverride(null); // resolveEffectiveLevel -> resolveBalanceLevel(5) = "low"
+    mock.setSummarySubscription({
+      active: true,
+      planName: "Pro 订阅",
+      status: "capped",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 0,
+      fallbackToPayg: true,
+    });
+    c = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c, "capped fallback low wallet");
+    let notifs = worker.host.callsOf("notifications.show") as Array<{ title?: string; body?: string }>;
+    assert.equal(notifs.length, 1);
+    assert.equal(notifs[0]?.title, "Token Matrix 余额偏低");
+
+    // 4) Capped subscription with fallbackToPayg=true & empty wallet ¥0 -> DOES pop wallet critical alert
+    mock.setBalance(0);
+    mock.setSummaryLevelOverride(null); // resolveEffectiveLevel -> "critical"
+    c = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(() => scheduler.scheduledDelays.length > c, "capped fallback empty wallet");
+    notifs = worker.host.callsOf("notifications.show") as Array<{ title?: string; body?: string }>;
+    assert.equal(notifs.length, 2);
+    assert.equal(notifs[1]?.title, "Token Matrix 余额不足");
+    assert.ok((notifs[1]?.body ?? "").includes("充值兜底"));
+  } finally {
+    await worker.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
+    mock.close();
+  }
+});
+
+test("P1-5 regression: window reset clears stale capped/expired windows and recovers status bar from sticky red", async () => {
+  const origin = "https://www.token-matrix.com";
+  const tBeforeReset = Date.parse("2026-12-28T17:30:00Z");
+  const tAfterReset = Date.parse("2026-12-28T18:05:00Z");
+
+  // Case 1: prev.status="capped" -> /summary returns status="active" -> stale 7d capped window & familyCaps dropped
+  const prevCapped = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "capped",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 60,
+      primaryWindow: { window: "7d", label: "7 天", remainingPct: 0, resetAt: "2026-12-28T18:00:00Z", capped: true },
+      windows: [
+        { window: "5h", label: "5 小时", remainingPct: 100, resetAt: "2026-12-28T22:00:00Z" },
+        { window: "7d", label: "7 天", remainingPct: 0, resetAt: "2026-12-28T18:00:00Z", capped: true },
+      ],
+      familyCaps: [{ family: "claude", label: "Claude", remainingPct: 0, capped: true, resetAt: "2026-12-28T18:00:00Z" }],
+      fallbackToPayg: false,
+    },
+    origin,
+    { nowMs: tBeforeReset },
+  )!;
+  assert.equal(workerMod.isSubscriptionCapped(prevCapped), true);
+
+  const recoveredFromStatusChange = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 60,
+      primaryWindow: { window: "5h", label: "5 小时", remainingPct: 100, resetAt: "2026-12-28T22:00:00Z" },
+      fallbackToPayg: false,
+    },
+    origin,
+    { previous: prevCapped, preserveDetailsFromPrevious: true, nowMs: tAfterReset },
+  )!;
+  assert.equal(recoveredFromStatusChange.windows.length, 0, "stale capped windows dropped on status transition");
+  assert.equal(recoveredFromStatusChange.familyCaps.length, 0, "stale capped familyCaps dropped on status transition");
+  assert.equal(workerMod.isSubscriptionCapped(recoveredFromStatusChange), false);
+
+  // Case 2: prev.status="active" with residual capped/expired 7d window -> /summary returns status="active" -> dropped cleanly
+  const prevActiveWithCapped7d = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 60,
+      primaryWindow: { window: "5h", label: "5 小时", remainingPct: 80, resetAt: "2026-12-28T22:00:00Z" },
+      windows: [
+        { window: "5h", label: "5 小时", remainingPct: 80, resetAt: "2026-12-28T22:00:00Z" },
+        { window: "7d", label: "7 天", remainingPct: 0, resetAt: "2026-12-28T18:00:00Z", capped: true },
+      ],
+      familyCaps: [{ family: "claude", label: "Claude", remainingPct: 50, resetAt: "2026-12-28T18:00:00Z" }],
+      fallbackToPayg: false,
+    },
+    origin,
+    { nowMs: tBeforeReset },
+  )!;
+  assert.equal(workerMod.isSubscriptionCapped(prevActiveWithCapped7d), true);
+
+  const recoveredSameStatus = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 60,
+      primaryWindow: { window: "5h", label: "5 小时", remainingPct: 90, resetAt: "2026-12-28T22:00:00Z" },
+      fallbackToPayg: false,
+    },
+    origin,
+    { previous: prevActiveWithCapped7d, preserveDetailsFromPrevious: true, nowMs: tAfterReset },
+  )!;
+  assert.equal(recoveredSameStatus.windows.length, 0, "stale non-primary capped/expired 7d window dropped");
+  assert.equal(recoveredSameStatus.familyCaps.length, 0, "stale familyCaps dropped alongside expired windows");
+  assert.equal(workerMod.isSubscriptionCapped(recoveredSameStatus), false);
+
+  // Case 3: E2E status bar transition from sticky red -> neutral green after 7d reset via /summary
+  const mock = startMockMatrixServer();
+  const mockOrigin = await mock.listen();
+  const tJustBeforeReset = Date.parse("2026-12-28T17:58:00Z");
+  const scheduler = createFakeScheduler(tJustBeforeReset, 0.5);
+  workerMod.setWorkerRuntimeForTest(scheduler.overrides);
+
+  mock.setBalance(0);
+  mock.setSummaryLevelOverride("normal");
+  mock.setOverviewLevelOverride("normal");
+  mock.setOverviewSubscription({
+    active: true,
+    planName: "Pro 订阅",
+    status: "capped",
+    expiresAt: "2027-01-27T00:00:00Z",
+    remainingPct: 60,
+    windows: [
+      { window: "5h", label: "5 小时", remainingPct: 100, resetAt: "2026-12-28T22:00:00Z" },
+      { window: "7d", label: "7 天", remainingPct: 0, resetAt: "2026-12-28T18:00:00Z", capped: true },
+    ],
+    fallbackToPayg: false,
+  });
+
+  const worker = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: mockOrigin },
+      secrets: { "wallet.readToken": mock.token },
+    }),
+  });
+
+  try {
+    await worker.request("wallet:panelOpened");
+    await waitFor(() => mock.getStats().overviewCalls === 1, "capped overview loaded");
+    const sbBefore = [...(worker.host.callsOf("statusBar.update") as Array<{ id?: string; text?: string; tone?: string }>)].reverse().find(
+      (x) => x.id === "tm-balance",
+    );
+    assert.equal(sbBefore?.text, "⠶ 0%");
+    assert.equal(sbBefore?.tone, "danger");
+
+    // Normal 5m poll crosses 18:00Z reset -> lands at 18:03Z and returns active /summary
+    await worker.request("wallet:panelHidden");
+    mock.setSummarySubscription({
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      expiresAt: "2027-01-27T00:00:00Z",
+      remainingPct: 60,
+      primaryWindow: { window: "5h", label: "5 小时", remainingPct: 100, resetAt: "2026-12-28T22:00:00Z" },
+      fallbackToPayg: false,
+    });
+    const c = scheduler.scheduledDelays.length;
+    scheduler.fireActiveTimer();
+    await waitFor(
+      () => mock.getStats().summaryCalls === 1 && scheduler.scheduledDelays.length > c,
+      "post-reset summary",
+    );
+
+    const sbAfter = [...(worker.host.callsOf("statusBar.update") as Array<{ id?: string; text?: string; tone?: string }>)].reverse().find(
+      (x) => x.id === "tm-balance",
+    );
+    assert.equal(sbAfter?.text, "⠶ 100%");
+    assert.equal(sbAfter?.tone, "neutral", "status bar must recover from red after 7d window resets");
+  } finally {
+    await worker.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
+    mock.close();
+  }
+});
+
+test("P1-6 regression: URL allowlist rejects control chars, backslashes, non-standard ports, and returns canonical href", () => {
+  const origin = "https://www.token-matrix.com";
+  const nowMs = Date.parse("2026-12-28T15:00:00Z");
+
+  for (const unsafe of [
+    "https://www.token-matrix.com:8443/console/subscription",
+    "https://token-matrix.com:9443/console/subscription",
+    "https://www.token-matrix.com/console/subscription\r\nX-Test: 1",
+    "https://www.token-matrix.com/console/subscription\u0000",
+    "https://www.token-matrix.com/console/subscription\u007f",
+    "https://www.token-matrix.com/\\evil.example.com",
+    "/\\evil.example.com/phish",
+    "/console/subscription\n",
+  ]) {
+    assert.equal(workerMod.isAllowedExternalUrl(unsafe, origin), false, `isAllowedExternalUrl must reject ${JSON.stringify(unsafe)}`);
+    const sub = workerMod.normalizeSubscription(
+      { active: true, planName: "Pro 订阅", status: "active", remainingPct: 80, manageUrl: unsafe },
+      origin,
+      { nowMs },
+    )!;
+    assert.equal(
+      sub.manageUrl,
+      "https://www.token-matrix.com/console/subscription",
+      `manageUrl must fallback for ${JSON.stringify(unsafe)}`,
+    );
+  }
+
+  // Canonicalized href returned for dot-segments on trusted origin
+  const canonicalSub = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      remainingPct: 80,
+      manageUrl: "https://www.token-matrix.com/console/../console/subscription?tab=plan",
+    },
+    origin,
+    { nowMs },
+  )!;
+  assert.equal(canonicalSub.manageUrl, "https://www.token-matrix.com/console/subscription?tab=plan");
+});
+
+test("P2 regressions: /overview derives fallback primaryWindow from windows[] and buildSummary recomputes daysLeft dynamically", async () => {
+  const origin = "https://www.token-matrix.com";
+  const nowMs = Date.parse("2026-12-28T15:00:00Z");
+
+  // 1) /overview omits primaryWindow -> picks bottleneck window, breaking ties by 5h < 1d < 7d < period
+  const tieSub = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      remainingPct: 100,
+      windows: [
+        { window: "period", label: "当前周期", remainingPct: 100 },
+        { window: "7d", label: "7 天", remainingPct: 100 },
+        { window: "5h", label: "5 小时", remainingPct: 100 },
+      ],
+    },
+    origin,
+    { nowMs },
+  )!;
+  assert.equal(tieSub.primaryWindow?.window, "5h");
+
+  const bottleneckSub = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      remainingPct: 85,
+      windows: [
+        { window: "5h", label: "5 小时", remainingPct: 80 },
+        { window: "7d", label: "7 天", remainingPct: 40 },
+      ],
+    },
+    origin,
+    { nowMs },
+  )!;
+  assert.equal(bottleneckSub.primaryWindow?.window, "7d");
+  assert.equal(bottleneckSub.primaryWindow?.remainingPct, 40);
+
+  // 2) buildSummary() recomputes daysLeft dynamically from expiresAt & nowMs instead of freezing old cached daysLeft
+  const mock = startMockMatrixServer();
+  const mockOrigin = await mock.listen();
+  const scheduler = createFakeScheduler(Date.parse("2026-12-28T15:00:00Z"), 0.5);
+  workerMod.setWorkerRuntimeForTest(scheduler.overrides);
+
+  const worker = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: mockOrigin },
+      secrets: { "wallet.readToken": mock.token },
+      storage: {
+        "wallet.cache.v1": {
+          account: { nickname: "DynUser", maskedEmail: "dy***@example.com" },
+          balanceYuan: 0,
+          todayYuan: 0,
+          monthYuan: 0,
+          dailyAvgYuan: 0,
+          estDays: 0,
+          level: "normal",
+          subscription: {
+            active: true,
+            planName: "Pro 订阅",
+            status: "active",
+            expiresAt: "2027-01-27T00:00:00Z",
+            daysLeft: 30,
+            remainingPct: 82,
+            primaryWindow: null,
+            windows: [],
+            familyCaps: [],
+            fallbackToPayg: false,
+            manageUrl: `${mockOrigin}/console/subscription`,
+          },
+          models: [],
+          config: null,
+          handoffApiOrigin: null,
+          summaryEtag: null,
+          overviewEtag: null,
+          masked: false,
+          ignoredUpdateVersion: null,
+          snoozedUntilMs: 0,
+          lastOverviewAtMs: 0,
+          lastAlertLevel: "normal",
+        },
+      },
+    }),
+  });
+
+  try {
+    const initial = (await worker.request("wallet:getState")) as unknown as WalletSummary;
+    assert.equal(initial.subscription?.daysLeft, 30);
+
+    // Advance clock 28 days without any server fetch -> daysLeft dynamically becomes 2 and badge becomes 即将到期
+    scheduler.advance(28 * 86_400_000);
+    const later = (await worker.request("wallet:getState")) as unknown as WalletSummary;
+    assert.equal(later.subscription?.daysLeft, 2, "buildSummary must dynamically recompute daysLeft from expiresAt");
+    const pres = workerMod.formatStatusBarPresentation(later, scheduler.nowMs);
+    assert.equal(pres.tone, "warning");
+    assert.ok(pres.tooltip.includes("即将到期"));
+    assert.ok(pres.tooltip.includes("剩 2 天"));
+  } finally {
+    await worker.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
+    mock.close();
+  }
 });
