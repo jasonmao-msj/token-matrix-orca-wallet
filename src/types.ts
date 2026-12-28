@@ -1,9 +1,51 @@
-// Production money-only contracts for Token Matrix Orca Wallet Plugin.
+// Production money-only & read-only subscription contracts for Token Matrix Orca Wallet Plugin.
 // Strictly excludes token counts across API payloads, storage, and UI state.
 
 export type AuthStatus = "signed_out" | "signed_in";
 export type AuthFlowState = "idle" | "waiting";
 export type BalanceLevel = "normal" | "low" | "critical";
+export type SubscriptionStatus =
+  | "active"
+  | "expiring"
+  | "capped"
+  | "exhausted"
+  | "expired"
+  | "revoking"
+  | "revoked"
+  | "suspended";
+
+export interface SubscriptionWindow {
+  window: string;
+  label: string;
+  remainingPct: number;
+  resetAt: string | null;
+  capped?: boolean;
+}
+
+export interface SubscriptionFamilyCap {
+  family: string;
+  label: string;
+  remainingPct: number;
+  capPct?: number;
+  window?: string;
+  resetAt: string | null;
+  capped?: boolean;
+}
+
+export interface WalletSubscription {
+  active: boolean;
+  planCode?: string;
+  planName: string;
+  status: SubscriptionStatus;
+  expiresAt: string | null;
+  daysLeft: number | null;
+  remainingPct: number;
+  primaryWindow: SubscriptionWindow | null;
+  windows: SubscriptionWindow[];
+  familyCaps: SubscriptionFamilyCap[];
+  fallbackToPayg: boolean;
+  manageUrl: string;
+}
 
 export interface AccountIdentity {
   nickname: string;
@@ -82,6 +124,7 @@ export interface WalletSummary {
   dailyAvgYuan: number;
   estDays: number;
   level: BalanceLevel;
+  subscription: WalletSubscription | null;
   models: ModelShare[];
   config: RemoteConfig;
   masked: boolean;
@@ -119,6 +162,55 @@ export interface ApplyUpdateResult {
   message?: string;
 }
 
+export interface ServerSubscriptionWindow {
+  window?: string;
+  key?: string;
+  id?: string;
+  label?: string;
+  name?: string;
+  remainingPct?: number;
+  usedPct?: number;
+  resetAt?: string | null;
+  resetsAt?: string | null;
+  capped?: boolean;
+  exhausted?: boolean;
+}
+
+export interface ServerSubscriptionFamilyCap {
+  family?: string;
+  label?: string;
+  name?: string;
+  remainingPct?: number;
+  usedPct?: number;
+  capPct?: number;
+  limitPct?: number;
+  periodPct?: number;
+  window?: string;
+  resetAt?: string | null;
+  resetsAt?: string | null;
+  capped?: boolean;
+  exhausted?: boolean;
+}
+
+export interface ServerSubscriptionSummary {
+  active?: boolean;
+  planCode?: string;
+  planName?: string;
+  status?: string;
+  expiresAt?: string | null;
+  daysLeft?: number | null;
+  remainingPct?: number;
+  usedPct?: number;
+  primaryWindow?: ServerSubscriptionWindow | null;
+  fallbackToPayg?: boolean;
+  manageUrl?: string | null;
+}
+
+export interface ServerSubscriptionOverview extends ServerSubscriptionSummary {
+  windows?: ServerSubscriptionWindow[];
+  familyCaps?: ServerSubscriptionFamilyCap[];
+}
+
 export interface ServerSummaryResponse {
   balanceE4: number;
   balanceYuan: number;
@@ -127,6 +219,7 @@ export interface ServerSummaryResponse {
   level: BalanceLevel;
   statusPrefix: string;
   pollSec: number;
+  subscription?: ServerSubscriptionSummary | null;
   updatedAt: string;
 }
 
@@ -152,6 +245,7 @@ export interface ServerOverviewResponse {
   dailyAvgYuan: number;
   estDays: number;
   level: BalanceLevel;
+  subscription?: ServerSubscriptionOverview | null;
   models: ServerOverviewModel[];
   config: RemoteConfig;
   updatedAt: string;

@@ -21,6 +21,10 @@ import type {
   ServerOverviewResponse,
   ServerSummaryResponse,
   StartAuthResult,
+  SubscriptionFamilyCap,
+  SubscriptionStatus,
+  SubscriptionWindow,
+  WalletSubscription,
   WalletSummary,
 } from "./types";
 import {
@@ -39,7 +43,7 @@ import {
   stageAndSwapPluginDir,
 } from "./updater";
 
-const PLUGIN_VERSION = "1.2.2";
+const PLUGIN_VERSION = "1.3.0";
 const PENDING_UPDATE_TTL_MS = 5 * 60 * 1000;
 const APPLYING_UPDATE_FALLBACK_RESET_MS = 20_000;
 const DETACHED_RELOAD_DELAY_MS = 60;
@@ -183,6 +187,7 @@ interface CachedState {
   dailyAvgYuan: number;
   estDays: number;
   level: BalanceLevel | null;
+  subscription: WalletSubscription | null;
   models: ModelShare[];
   config: RemoteConfig | null;
   handoffApiOrigin: string | null;
@@ -217,6 +222,7 @@ const DEFAULT_CACHE: CachedState = {
   dailyAvgYuan: 0,
   estDays: 0,
   level: null,
+  subscription: null,
   models: [],
   config: null,
   handoffApiOrigin: null,
@@ -286,6 +292,9 @@ export function isAllowedExternalUrl(rawUrl: string, apiOrigin = DEFAULT_API_ORI
   try {
     parsed = new URL(rawUrl);
   } catch {
+    return false;
+  }
+  if (parsed.username || parsed.password) {
     return false;
   }
   if (
@@ -473,6 +482,547 @@ export function parseServerBalanceLevel(raw: unknown): BalanceLevel | null {
     return raw;
   }
   return null;
+}
+
+const KNOWN_SUBSCRIPTION_STATUSES: Readonly<Record<string, SubscriptionStatus>> = {
+  active: "active",
+  expiring: "expiring",
+  capped: "capped",
+  exhausted: "exhausted",
+  expired: "expired",
+  revoking: "revoking",
+  revoked: "revoked",
+  suspended: "suspended",
+};
+
+const INACTIVE_SUBSCRIPTION_STATUSES: Readonly<Record<string, true>> = {
+  expired: true,
+  revoking: true,
+  revoked: true,
+  suspended: true,
+};
+
+function clampPct(raw: unknown, fallback = 0): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+function defaultWindowLabel(windowKey: string): string {
+  const k = windowKey.trim().toLowerCase();
+  if (k === "5h") return "5 小时";
+  if (k === "1d" || k === "24h") return "每日";
+  if (k === "7d") return "7 天";
+  if (k === "period" || k === "cycle" || k === "month") return "当前周期";
+  return windowKey.trim().slice(0, 24) || "周期额度";
+}
+
+function defaultFamilyLabel(familyKey: string): string {
+  const k = familyKey.trim().toLowerCase();
+  if (k === "claude") return "Claude";
+  if (k === "gpt" || k === "openai") return "GPT";
+  if (k === "gemini") return "Gemini";
+  return familyKey.trim().slice(0, 24) || "模型系列";
+}
+
+function parseIsoTimestamp(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? trimmed : null;
+}
+
+function safeAllowedManageUrl(raw: unknown, fallback: string, apiOrigin: string): string {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed) {
+      if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+        const resolved = `${normalizeApiOrigin(apiOrigin)}${trimmed}`;
+        if (isAllowedExternalUrl(resolved, apiOrigin)) {
+          return resolved;
+        }
+      } else if (isAllowedExternalUrl(trimmed, apiOrigin)) {
+        return trimmed;
+      }
+    }
+  }
+  return fallback;
+}
+
+function normalizeSubscriptionWindow(raw: unknown): SubscriptionWindow | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const windowKey = nonEmptyString(obj.window ?? obj.key ?? obj.id, "", 24);
+  const label = nonEmptyString(obj.label ?? obj.name, defaultWindowLabel(windowKey), 32);
+  const hasRemaining = typeof obj.remainingPct === "number" && Number.isFinite(obj.remainingPct);
+  const hasUsed = typeof obj.usedPct === "number" && Number.isFinite(obj.usedPct);
+  if (!windowKey && !label && !hasRemaining && !hasUsed) return null;
+  const remainingPct = hasRemaining
+    ? clampPct(obj.remainingPct, 0)
+    : hasUsed
+      ? clampPct(100 - Number(obj.usedPct), 0)
+      : 0;
+  const resetAt = parseIsoTimestamp(obj.resetAt ?? obj.resetsAt);
+  const capped =
+    typeof obj.capped === "boolean"
+      ? obj.capped
+      : typeof obj.exhausted === "boolean"
+        ? obj.exhausted
+        : remainingPct <= 0;
+  return {
+    window: windowKey || "window",
+    label,
+    remainingPct,
+    resetAt,
+    ...(capped ? { capped: true } : {}),
+  };
+}
+
+function normalizeSubscriptionFamilyCap(raw: unknown): SubscriptionFamilyCap | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const family = nonEmptyString(obj.family, "", 32).toLowerCase();
+  const label = nonEmptyString(obj.label ?? obj.name, defaultFamilyLabel(family), 32);
+  const hasRemaining = typeof obj.remainingPct === "number" && Number.isFinite(obj.remainingPct);
+  const hasUsed = typeof obj.usedPct === "number" && Number.isFinite(obj.usedPct);
+  if (!family && !hasRemaining && !hasUsed) return null;
+  const remainingPct = hasRemaining
+    ? clampPct(obj.remainingPct, 0)
+    : hasUsed
+      ? clampPct(100 - Number(obj.usedPct), 0)
+      : 0;
+  const rawCapPct = obj.capPct ?? obj.limitPct ?? obj.periodPct;
+  const capPct =
+    typeof rawCapPct === "number" && Number.isFinite(rawCapPct) && rawCapPct > 0
+      ? clampPct(rawCapPct, 0)
+      : undefined;
+  const windowKey = nonEmptyString(obj.window, "", 24) || undefined;
+  const resetAt = parseIsoTimestamp(obj.resetAt ?? obj.resetsAt);
+  const capped =
+    typeof obj.capped === "boolean"
+      ? obj.capped
+      : typeof obj.exhausted === "boolean"
+        ? obj.exhausted
+        : remainingPct <= 0;
+  return {
+    family: family || "other",
+    label,
+    remainingPct,
+    ...(capPct !== undefined ? { capPct } : {}),
+    ...(windowKey ? { window: windowKey } : {}),
+    resetAt,
+    ...(capped ? { capped: true } : {}),
+  };
+}
+
+export function computeDaysLeft(
+  expiresAt: string | null | undefined,
+  nowMs: number = runtimeDeps.now(),
+): number | null {
+  if (!expiresAt) return null;
+  const expMs = Date.parse(expiresAt);
+  if (!Number.isFinite(expMs)) return null;
+  const diffMs = expMs - nowMs;
+  if (diffMs <= 0) return 0;
+  return Math.ceil(diffMs / 86_400_000);
+}
+
+export function formatResetCountdown(
+  resetAt: string | null | undefined,
+  nowMs: number = runtimeDeps.now(),
+): string {
+  if (!resetAt) return "";
+  const targetMs = Date.parse(resetAt);
+  if (!Number.isFinite(targetMs)) return "";
+  const diffMs = targetMs - nowMs;
+  if (diffMs <= 0) return "即将重置";
+  const totalMinutes = Math.ceil(diffMs / 60_000);
+  if (totalMinutes < 60) {
+    return `${totalMinutes} 分钟后重置`;
+  }
+  if (totalMinutes < 24 * 60) {
+    const hours = Math.floor(totalMinutes / 60);
+    const mins = totalMinutes % 60;
+    return mins > 0 ? `${hours} 小时 ${mins} 分后重置` : `${hours} 小时后重置`;
+  }
+  const days = Math.floor(totalMinutes / (24 * 60));
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+  return hours > 0 ? `${days} 天 ${hours} 小时后重置` : `${days} 天后重置`;
+}
+
+function formatShortDateInTz(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: getClientTimezone(),
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(ms));
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
+export function isSubscriptionActive(sub: WalletSubscription | null | undefined): boolean {
+  if (!sub || !sub.active) return false;
+  return !Object.prototype.hasOwnProperty.call(INACTIVE_SUBSCRIPTION_STATUSES, sub.status);
+}
+
+export function isSubscriptionCapped(sub: WalletSubscription | null | undefined): boolean {
+  if (!sub || !isSubscriptionActive(sub)) return false;
+  if (sub.status === "capped" || sub.status === "exhausted") return true;
+  if (sub.remainingPct <= 0) return true;
+  if (sub.primaryWindow && (sub.primaryWindow.capped || sub.primaryWindow.remainingPct <= 0)) {
+    return true;
+  }
+  if (sub.windows.some((w) => w.capped || w.remainingPct <= 0)) {
+    return true;
+  }
+  return false;
+}
+
+export function getSubscriptionStatusPct(sub: WalletSubscription): number {
+  const raw = sub.primaryWindow ? sub.primaryWindow.remainingPct : sub.remainingPct;
+  return clampPct(raw, 0);
+}
+
+export function getSubscriptionBadge(
+  sub: WalletSubscription,
+  nowMs: number = runtimeDeps.now(),
+): { kind: "normal" | "expiring" | "capped" | "expired"; label: string } {
+  if (!sub.active || sub.status === "expired") {
+    return { kind: "expired", label: "已到期" };
+  }
+  if (sub.status === "revoking" || sub.status === "revoked") {
+    return { kind: "expired", label: "已终止" };
+  }
+  if (sub.status === "suspended") {
+    return { kind: "expired", label: "已停用" };
+  }
+  if (isSubscriptionCapped(sub)) {
+    return { kind: "capped", label: "已触顶" };
+  }
+  const daysLeft = sub.daysLeft ?? computeDaysLeft(sub.expiresAt, nowMs);
+  if (sub.status === "expiring" || (daysLeft !== null && daysLeft <= 3)) {
+    return { kind: "expiring", label: "即将到期" };
+  }
+  return { kind: "normal", label: "正常" };
+}
+
+export function normalizeSubscription(
+  raw: unknown,
+  apiOrigin: string,
+  options?: {
+    previous?: WalletSubscription | null;
+    preserveDetailsFromPrevious?: boolean;
+    nowMs?: number;
+  },
+): WalletSubscription | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const hasSignal =
+    typeof obj.active === "boolean" ||
+    typeof obj.planName === "string" ||
+    typeof obj.planCode === "string" ||
+    typeof obj.status === "string";
+  if (!hasSignal) return null;
+
+  const nowMs = options?.nowMs ?? runtimeDeps.now();
+  const prev = options?.previous ?? null;
+  const preserveDetails = Boolean(options?.preserveDetailsFromPrevious);
+
+  const rawStatus = typeof obj.status === "string" ? obj.status.trim().toLowerCase() : "";
+  const mappedStatus = Object.prototype.hasOwnProperty.call(KNOWN_SUBSCRIPTION_STATUSES, rawStatus)
+    ? KNOWN_SUBSCRIPTION_STATUSES[rawStatus]!
+    : undefined;
+  const rawActive =
+    typeof obj.active === "boolean"
+      ? obj.active
+      : mappedStatus !== undefined
+        ? !Object.prototype.hasOwnProperty.call(INACTIVE_SUBSCRIPTION_STATUSES, mappedStatus)
+        : false;
+  const status: SubscriptionStatus = mappedStatus ?? (rawActive ? "active" : "expired");
+  const active =
+    rawActive && !Object.prototype.hasOwnProperty.call(INACTIVE_SUBSCRIPTION_STATUSES, status);
+
+  const planCode = nonEmptyString(obj.planCode, "", 32) || undefined;
+  const planName = nonEmptyString(obj.planName, planCode ?? "当前订阅", 48);
+  const expiresAt = parseIsoTimestamp(obj.expiresAt);
+  const daysLeft =
+    typeof obj.daysLeft === "number" && Number.isFinite(obj.daysLeft)
+      ? Math.max(0, Math.floor(obj.daysLeft))
+      : computeDaysLeft(expiresAt, nowMs);
+
+  const hasRemainingPct = typeof obj.remainingPct === "number" && Number.isFinite(obj.remainingPct);
+  const hasUsedPct = typeof obj.usedPct === "number" && Number.isFinite(obj.usedPct);
+  const remainingPct = hasRemainingPct
+    ? clampPct(obj.remainingPct, 0)
+    : hasUsedPct
+      ? clampPct(100 - Number(obj.usedPct), 0)
+      : active
+        ? 100
+        : 0;
+
+  const sameAsPrevious = Boolean(
+    prev &&
+      prev.planName === planName &&
+      prev.expiresAt === expiresAt &&
+      prev.active === active,
+  );
+
+  let windows: SubscriptionWindow[] = [];
+  if (Array.isArray(obj.windows)) {
+    windows = obj.windows
+      .map((w) => normalizeSubscriptionWindow(w))
+      .filter((w): w is SubscriptionWindow => w !== null)
+      .slice(0, 8);
+  } else if (preserveDetails && sameAsPrevious && prev && prev.windows.length > 0) {
+    windows = prev.windows.map((w) => ({ ...w }));
+  }
+
+  let primaryWindow: SubscriptionWindow | null = null;
+  if (obj.primaryWindow !== undefined) {
+    primaryWindow = normalizeSubscriptionWindow(obj.primaryWindow);
+  } else if (sameAsPrevious && prev?.primaryWindow) {
+    if (windows.length > 0) {
+      const matched = windows.find((w) => w.window === prev.primaryWindow!.window);
+      primaryWindow = matched ? { ...matched } : null;
+    } else if (preserveDetails) {
+      primaryWindow = { ...prev.primaryWindow };
+    }
+  }
+
+  // Keep carried-over overview windows fresh when a lightweight /summary update arrives.
+  if (preserveDetails && windows.length > 0) {
+    windows = windows.map((w) => {
+      if (primaryWindow && w.window === primaryWindow.window) {
+        const { capped: _prevCapped, ...rest } = w;
+        const winCapped = Boolean(primaryWindow.capped || primaryWindow.remainingPct <= 0);
+        return {
+          ...rest,
+          remainingPct: primaryWindow.remainingPct,
+          resetAt: primaryWindow.resetAt ?? w.resetAt,
+          ...(winCapped ? { capped: true } : {}),
+        };
+      }
+      if (w.window === "period") {
+        const { capped: _prevCapped, ...rest } = w;
+        return {
+          ...rest,
+          remainingPct,
+          ...(remainingPct <= 0 ? { capped: true } : {}),
+        };
+      }
+      return w;
+    });
+  }
+
+  let familyCaps: SubscriptionFamilyCap[] = [];
+  if (Array.isArray(obj.familyCaps)) {
+    familyCaps = obj.familyCaps
+      .map((c) => normalizeSubscriptionFamilyCap(c))
+      .filter((c): c is SubscriptionFamilyCap => c !== null)
+      .slice(0, 10);
+  } else if (preserveDetails && sameAsPrevious && prev && prev.familyCaps.length > 0) {
+    familyCaps = prev.familyCaps.map((c) => ({ ...c }));
+  }
+
+  const fallbackToPayg = typeof obj.fallbackToPayg === "boolean" ? obj.fallbackToPayg : false;
+  const defaultManageUrl = `${normalizeApiOrigin(apiOrigin)}/console/subscription`;
+  const previousManageUrl =
+    preserveDetails && sameAsPrevious && prev?.manageUrl && isAllowedExternalUrl(prev.manageUrl, apiOrigin)
+      ? prev.manageUrl
+      : defaultManageUrl;
+  const manageUrl = safeAllowedManageUrl(obj.manageUrl, previousManageUrl, apiOrigin);
+
+  return {
+    active,
+    ...(planCode ? { planCode } : {}),
+    planName,
+    status,
+    expiresAt,
+    daysLeft,
+    remainingPct,
+    primaryWindow,
+    windows,
+    familyCaps,
+    fallbackToPayg,
+    manageUrl,
+  };
+}
+
+function subscriptionFingerprint(sub: WalletSubscription | null): string {
+  if (!sub) return "none";
+  return JSON.stringify({
+    active: sub.active,
+    planName: sub.planName,
+    status: sub.status,
+    expiresAt: sub.expiresAt,
+    remainingPct: sub.remainingPct,
+    primaryWindow: sub.primaryWindow
+      ? {
+          window: sub.primaryWindow.window,
+          remainingPct: sub.primaryWindow.remainingPct,
+          resetAt: sub.primaryWindow.resetAt,
+        }
+      : null,
+    fallbackToPayg: sub.fallbackToPayg,
+  });
+}
+
+export function resolveEffectiveLevel(
+  balanceYuan: number,
+  policy: RemoteConfig["policy"],
+  serverLevel: BalanceLevel | null,
+  subscription: WalletSubscription | null,
+): BalanceLevel {
+  if (serverLevel) {
+    return serverLevel;
+  }
+  if (isSubscriptionActive(subscription)) {
+    if (isSubscriptionCapped(subscription)) {
+      return subscription!.fallbackToPayg && balanceYuan > 0
+        ? resolveBalanceLevel(balanceYuan, policy)
+        : "critical";
+    }
+    const pct = getSubscriptionStatusPct(subscription!);
+    if (pct <= 10 || subscription!.status === "expiring") {
+      return "low";
+    }
+    return "normal";
+  }
+  return resolveBalanceLevel(balanceYuan, policy);
+}
+
+export interface StatusBarPresentation {
+  text: string;
+  tone: "neutral" | "warning" | "danger";
+  tooltip: string;
+}
+
+export function formatStatusBarPresentation(
+  summary: WalletSummary,
+  nowMs: number = runtimeDeps.now(),
+): StatusBarPresentation {
+  if (summary.authStatus !== "signed_in") {
+    return {
+      text: "⠶ 未登录",
+      tone: "neutral",
+      tooltip: "Token Matrix 钱包",
+    };
+  }
+
+  if (summary.masked) {
+    return {
+      text: "⠶ ****",
+      tone: "neutral",
+      tooltip: "Token Matrix 钱包",
+    };
+  }
+
+  const sub = summary.subscription;
+  const walletText = formatStatusBalance(summary.balanceYuan);
+  const walletYuanText = `¥${Math.max(0, summary.balanceYuan).toFixed(2)}`;
+
+  if (!isSubscriptionActive(sub)) {
+    const tone: StatusBarPresentation["tone"] =
+      summary.level === "critical" ? "danger" : summary.level === "low" ? "warning" : "neutral";
+    if (!sub) {
+      return {
+        text: `⠶ ${walletText}`,
+        tone,
+        tooltip: "Token Matrix 钱包",
+      };
+    }
+    const badge = getSubscriptionBadge(sub, nowMs);
+    const expiryDate = formatShortDateInTz(sub.expiresAt);
+    const lines = [
+      `订阅：${sub.planName}（${badge.label}）`,
+      expiryDate ? `到期时间：${expiryDate}（已恢复按量计费）` : "状态：已恢复按量计费",
+      `模型钱包：${walletYuanText}`,
+      `超额使用：${sub.fallbackToPayg ? "已开启" : "已关闭"}`,
+    ];
+    return {
+      text: `⠶ ${walletText}`,
+      tone,
+      tooltip: lines.join("\n"),
+    };
+  }
+
+  const activeSub = sub!;
+  const pct = getSubscriptionStatusPct(activeSub);
+  const hasWalletBalance = summary.balanceYuan > 0;
+  const capped = isSubscriptionCapped(activeSub);
+  const badge = getSubscriptionBadge(activeSub, nowMs);
+
+  const text = hasWalletBalance ? `⠶ ${pct}% · ${walletText}` : `⠶ ${pct}%`;
+
+  let tone: StatusBarPresentation["tone"] = "neutral";
+  if (capped) {
+    tone =
+      activeSub.fallbackToPayg && hasWalletBalance
+        ? summary.level === "critical"
+          ? "danger"
+          : "warning"
+        : "danger";
+  } else if (summary.level === "critical") {
+    tone = "danger";
+  } else if (
+    summary.level === "low" ||
+    badge.kind === "expiring" ||
+    pct <= 10
+  ) {
+    tone = "warning";
+  }
+
+  const lines: string[] = [`订阅：${activeSub.planName}（${badge.label}）`];
+  if (activeSub.primaryWindow) {
+    const resetText = formatResetCountdown(activeSub.primaryWindow.resetAt, nowMs);
+    const suffix = resetText ? ` · ${resetText}` : "";
+    lines.push(
+      `主窗口（${activeSub.primaryWindow.label}）：剩余 ${activeSub.primaryWindow.remainingPct}%${suffix}`,
+    );
+    if (activeSub.primaryWindow.window !== "period") {
+      const daysText =
+        activeSub.daysLeft === 0
+          ? " · 今日到期"
+          : activeSub.daysLeft !== null
+            ? ` · 剩 ${activeSub.daysLeft} 天`
+            : "";
+      lines.push(`当前周期：剩余 ${activeSub.remainingPct}%${daysText}`);
+    }
+  } else {
+    const daysText =
+      activeSub.daysLeft === 0
+        ? " · 今日到期"
+        : activeSub.daysLeft !== null
+          ? ` · 剩 ${activeSub.daysLeft} 天`
+          : "";
+    lines.push(`周期剩余：${activeSub.remainingPct}%${daysText}`);
+  }
+  lines.push(`模型钱包：${walletYuanText}`);
+  lines.push(`超额使用：${activeSub.fallbackToPayg ? "已开启" : "已关闭"}`);
+  if (capped) {
+    if (activeSub.fallbackToPayg && hasWalletBalance) {
+      lines.push("提示：当前订阅已触顶，已自动切换模型钱包超额兜底");
+    } else if (activeSub.fallbackToPayg) {
+      lines.push("提示：当前订阅已触顶，模型钱包余额为 ¥0，请充值兜底或等待重置");
+    } else {
+      lines.push("提示：当前订阅已触顶，可等待窗口重置或前往官网开启超额使用");
+    }
+  }
+
+  return {
+    text,
+    tone,
+    tooltip: lines.join("\n"),
+  };
 }
 
 export function isNewerSemver(remote: string, current: string): boolean {
@@ -842,6 +1392,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       ...(parsed.account ?? {}),
     },
     level: parseServerBalanceLevel(parsed.level),
+    subscription: null,
     models: Array.isArray(parsed.models) ? parsed.models : [],
     summaryEtag:
       typeof parsed.summaryEtag === "string" && parsed.summaryEtag.trim()
@@ -896,6 +1447,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   };
 
   let apiOrigin = await readEffectiveApiOrigin();
+  cache = {
+    ...cache,
+    subscription: normalizeSubscription(parsed.subscription, apiOrigin, {
+      nowMs: runtimeDeps.now(),
+    }),
+  };
   let accessToken = (await orca.secrets.get(SECRET_TOKEN_KEY))?.trim() || null;
   let claimedFreshHandoff = false;
 
@@ -996,7 +1553,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const buildSummary = (): WalletSummary => {
     const authStatus = currentAuthStatus();
     const config = currentConfig();
-    const level = cache.level ?? resolveBalanceLevel(cache.balanceYuan, config.policy);
+    const subscription = cache.subscription
+      ? normalizeSubscription(cache.subscription, apiOrigin, { nowMs: runtimeDeps.now() })
+      : null;
+    const level = resolveEffectiveLevel(cache.balanceYuan, config.policy, cache.level, subscription);
     return {
       pluginVersion: PLUGIN_VERSION,
       apiOrigin,
@@ -1014,6 +1574,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       dailyAvgYuan: Number(cache.dailyAvgYuan.toFixed(2)),
       estDays: cache.estDays,
       level,
+      subscription,
       models: cache.models.slice(),
       config,
       masked: cache.masked,
@@ -1067,32 +1628,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   };
 
   const syncStatusBar = async (summary: WalletSummary): Promise<void> => {
-    if (summary.authStatus !== "signed_in") {
-      await orca.host.call("statusBar.update", {
-        id: "tm-balance",
-        text: "⠶ 未登录",
-        tooltip: "Token Matrix 钱包",
-        tone: "neutral",
-        visible: true,
-      });
-      return;
-    }
-
-    const tone = summary.masked
-      ? "neutral"
-      : summary.level === "critical"
-        ? "danger"
-        : summary.level === "low"
-          ? "warning"
-          : "neutral";
-
+    const presentation = formatStatusBarPresentation(summary, runtimeDeps.now());
     await orca.host.call("statusBar.update", {
       id: "tm-balance",
-      text: summary.masked
-        ? "⠶ ****"
-        : `⠶ ${formatStatusBalance(summary.balanceYuan)}`,
-      tooltip: "Token Matrix 钱包",
-      tone,
+      text: presentation.text,
+      tooltip: presentation.tooltip,
+      tone: presentation.tone,
       visible: true,
     });
   };
@@ -1107,10 +1648,47 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return summary;
   };
 
-  const maybeNotifyBalanceThreshold = async (nextLevel: BalanceLevel, balanceYuan: number): Promise<void> => {
+  const maybeNotifyBalanceThreshold = async (
+    nextLevel: BalanceLevel,
+    balanceYuan: number,
+    subscription: WalletSubscription | null,
+  ): Promise<void> => {
+    const hasActiveNormalSub = Boolean(
+      subscription &&
+      subscription.active &&
+      subscription.status === "active" &&
+      nextLevel === "normal",
+    );
+    if (hasActiveNormalSub) {
+      if (cache.lastAlertLevel !== "normal") {
+        cache = { ...cache, lastAlertLevel: "normal" };
+      }
+      return;
+    }
+
     if (nextLevel === cache.lastAlertLevel) return;
     const prev = cache.lastAlertLevel;
     cache = { ...cache, lastAlertLevel: nextLevel };
+
+    if (isSubscriptionActive(subscription) && isSubscriptionCapped(subscription)) {
+      if (nextLevel === "critical" && prev !== "critical") {
+        const body = subscription!.fallbackToPayg
+          ? "当前订阅窗口额度已触顶且模型钱包余额不足，请充值兜底或等待重置。"
+          : "当前订阅窗口额度已触顶，可等待窗口重置或前往官网开启超额使用。";
+        await orca.host
+          .call("notifications.show", {
+            title: "Token Matrix 订阅额度已触顶",
+            body,
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    if (isSubscriptionActive(subscription) && balanceYuan <= 0 && subscription!.status === "active") {
+      return;
+    }
+
     if (nextLevel === "critical" && prev !== "critical") {
       await orca.host
         .call("notifications.show", {
@@ -1340,16 +1918,30 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         const moneyChanged =
           Math.abs(nextBalanceYuan - cache.balanceYuan) > 1e-6 ||
           Math.abs(nextTodayYuan - cache.todayYuan) > 1e-6;
+        const nextSubscription = normalizeSubscription(data.subscription, apiOrigin, {
+          previous: cache.subscription,
+          preserveDetailsFromPrevious: true,
+          nowMs: runtimeDeps.now(),
+        });
+        const subscriptionChanged =
+          subscriptionFingerprint(nextSubscription) !== subscriptionFingerprint(cache.subscription);
+        const stateChanged = moneyChanged || subscriptionChanged;
         const serverLevel = parseServerBalanceLevel(data.level);
-        const nextLevel = serverLevel ?? resolveBalanceLevel(nextBalanceYuan, nextPolicy);
+        const nextLevel = resolveEffectiveLevel(
+          nextBalanceYuan,
+          nextPolicy,
+          serverLevel,
+          nextSubscription,
+        );
         cache = {
           ...cache,
           balanceYuan: nextBalanceYuan,
           todayYuan: nextTodayYuan,
           level: serverLevel,
+          subscription: nextSubscription,
           summaryEtag: nextEtag ?? cache.summaryEtag,
-          overviewEtag: moneyChanged ? null : cache.overviewEtag,
-          lastOverviewAtMs: moneyChanged ? 0 : cache.lastOverviewAtMs,
+          overviewEtag: stateChanged ? null : cache.overviewEtag,
+          lastOverviewAtMs: stateChanged ? 0 : cache.lastOverviewAtMs,
           config: {
             ...cfg,
             labels: {
@@ -1360,7 +1952,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
           },
         };
         lastError = null;
-        await maybeNotifyBalanceThreshold(nextLevel, cache.balanceYuan);
+        await maybeNotifyBalanceThreshold(nextLevel, cache.balanceYuan, nextSubscription);
         if (refreshingAcquired) {
           endRefreshing();
           refreshingAcquired = false;
@@ -1523,8 +2115,21 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
           const moneyChanged =
             Math.abs(nextBalanceYuan - cache.balanceYuan) > 1e-6 ||
             Math.abs(nextTodayYuan - cache.todayYuan) > 1e-6;
+          const nextSubscription = normalizeSubscription(data.subscription, apiOrigin, {
+            previous: cache.subscription,
+            preserveDetailsFromPrevious: false,
+            nowMs: runtimeDeps.now(),
+          });
+          const subscriptionChanged =
+            subscriptionFingerprint(nextSubscription) !== subscriptionFingerprint(cache.subscription);
+          const stateChanged = moneyChanged || subscriptionChanged;
           const serverLevel = parseServerBalanceLevel(data.level);
-          const nextLevel = serverLevel ?? resolveBalanceLevel(nextBalanceYuan, nextConfig.policy);
+          const nextLevel = resolveEffectiveLevel(
+            nextBalanceYuan,
+            nextConfig.policy,
+            serverLevel,
+            nextSubscription,
+          );
 
           cache = {
             ...cache,
@@ -1538,15 +2143,16 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
             dailyAvgYuan: Number(data.dailyAvgYuan) || 0,
             estDays: Math.max(0, Math.floor(Number(data.estDays) || 0)),
             level: serverLevel,
+            subscription: nextSubscription,
             models,
             config: nextConfig,
-            summaryEtag: moneyChanged ? null : cache.summaryEtag,
+            summaryEtag: stateChanged ? null : cache.summaryEtag,
             overviewEtag: nextEtag ?? cache.overviewEtag,
             lastOverviewAtMs: runtimeDeps.now(),
           };
           lastError = null;
           maybeProbeHostVersionForUpdate(nextConfig);
-          await maybeNotifyBalanceThreshold(nextLevel, cache.balanceYuan);
+          await maybeNotifyBalanceThreshold(nextLevel, cache.balanceYuan, nextSubscription);
           scheduleNextPoll();
         }
       } catch {
@@ -2259,6 +2865,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         cache = {
           ...cache,
           level: null,
+          subscription: null,
           config: null,
           summaryEtag: null,
           overviewEtag: null,
