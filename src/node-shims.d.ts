@@ -186,6 +186,13 @@ declare module "node:fs" {
   export function readdirSync(path: string): string[];
   export function chmodSync(path: string, mode: number): void;
   export function openSync(path: string, flags: string, mode?: number): number;
+  export function readSync(
+    fd: number,
+    buffer: Uint8Array,
+    offset: number,
+    length: number,
+    position: number | null,
+  ): number;
   export function closeSync(fd: number): void;
   export function writeSync(fd: number, data: string | Uint8Array): number;
   export function symlinkSync(target: string, path: string): void;
@@ -204,6 +211,7 @@ declare module "node:fs" {
     readdirSync: typeof readdirSync;
     chmodSync: typeof chmodSync;
     openSync: typeof openSync;
+    readSync: typeof readSync;
     closeSync: typeof closeSync;
     writeSync: typeof writeSync;
     symlinkSync: typeof symlinkSync;

@@ -43,7 +43,7 @@ import {
   stageAndSwapPluginDir,
 } from "./updater";
 
-const PLUGIN_VERSION = "1.3.0";
+const PLUGIN_VERSION = "1.3.1";
 const PENDING_UPDATE_TTL_MS = 5 * 60 * 1000;
 const APPLYING_UPDATE_FALLBACK_RESET_MS = 20_000;
 const DETACHED_RELOAD_DELAY_MS = 60;
