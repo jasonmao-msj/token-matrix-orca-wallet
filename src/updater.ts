@@ -1302,13 +1302,95 @@ export async function stageAndSwapPluginDir(
   }
 }
 
-export function isGuiOrcaBinary(candidatePath: string): boolean {
-  if (!candidatePath) return true;
-  const normalized = candidatePath.replace(/\\/g, "/");
+const GNOME_ORCA_MAX_INSPECT_BYTES = 2048;
+
+function readFileHeaderBytes(
+  filePath: string,
+  maxBytes = GNOME_ORCA_MAX_INSPECT_BYTES,
+): Uint8Array | null {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const buf = new Uint8Array(maxBytes);
+    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
+    return bytesRead > 0 ? buf.subarray(0, bytesRead) : new Uint8Array(0);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+}
+
+function hasElfMagic(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x7f &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0x4c &&
+    bytes[3] === 0x46
+  );
+}
+
+// Detects GNOME Screen Reader (`/usr/bin/orca` Python script on Ubuntu/Debian/Fedora desktops)
+// so Linux CLI lookup never mistakes the accessibility screen reader for StablyAI Orca CLI.
+export function isGnomeScreenReaderOrca(candidatePath: string): boolean {
+  if (!candidatePath) return false;
+
+  const normalized = path.normalize(candidatePath).replace(/\\/g, "/");
+  let resolved = normalized;
+  try {
+    resolved = path.normalize(fs.realpathSync(candidatePath)).replace(/\\/g, "/");
+  } catch {
+    // keep normalized path if realpath fails
+  }
+
+  const headBytes = readFileHeaderBytes(candidatePath, GNOME_ORCA_MAX_INSPECT_BYTES);
+
+  // Standard distro `/usr/bin/orca` (including usrmerge `/bin/orca -> /usr/bin/orca`) is almost
+  // always GNOME Screen Reader; reject unless its header is unmistakably a native ELF binary.
+  if (normalized === "/usr/bin/orca" || resolved === "/usr/bin/orca") {
+    return !(headBytes !== null && hasElfMagic(headBytes));
+  }
+
+  if (!headBytes || headBytes.byteLength === 0) {
+    return false;
+  }
+  if (hasElfMagic(headBytes)) {
+    return false;
+  }
+
+  const headText = new TextDecoder("utf-8", { fatal: false }).decode(headBytes).toLowerCase();
+  const firstLine = headText.split(/\r?\n/, 1)[0] ?? "";
+  if (firstLine.startsWith("#!") && firstLine.includes("python")) {
+    return true;
+  }
+
+  return (
+    headText.includes("from orca import") ||
+    headText.includes("import orca") ||
+    headText.includes("orca.orca") ||
+    headText.includes("pyatspi") ||
+    headText.includes("gnome screen reader") ||
+    headText.includes("screen reader")
+  );
+}
+
+function isGuiPathTarget(targetPath: string): boolean {
+  const normalized = targetPath.replace(/\\/g, "/");
   if (normalized.includes("/Contents/MacOS/")) {
     return true;
   }
-  const dir = path.dirname(candidatePath);
+  const lowerBase = path.basename(targetPath).toLowerCase();
+  if (lowerBase.endsWith(".appimage") || lowerBase === "apprun") {
+    return true;
+  }
+  const dir = path.dirname(targetPath);
   if (
     fs.existsSync(path.join(dir, "resources", "app.asar")) ||
     fs.existsSync(path.join(dir, "resources", "app"))
@@ -1318,9 +1400,34 @@ export function isGuiOrcaBinary(candidatePath: string): boolean {
   return false;
 }
 
+export function isGuiOrcaBinary(candidatePath: string): boolean {
+  if (!candidatePath) return true;
+  if (isGuiPathTarget(candidatePath)) {
+    return true;
+  }
+  try {
+    const resolved = fs.realpathSync(candidatePath);
+    if (resolved !== candidatePath && isGuiPathTarget(resolved)) {
+      return true;
+    }
+  } catch {
+    // ignore realpath errors on nonexistent paths
+  }
+  return false;
+}
+
 export interface ResolvedOrcaCli {
   command: string;
   prefixArgs: string[];
+}
+
+export interface ResolveLocalOrcaCliOptions {
+  cwd?: string;
+  execPath?: string;
+  platform?: string;
+  env?: Record<string, string | undefined>;
+  homedir?: string;
+  includeSystemPaths?: boolean;
 }
 
 function collectRuntimeRelativeCandidates(
@@ -1348,11 +1455,6 @@ function collectRuntimeRelativeCandidates(
           path.join(cur, "bin", "orca.exe"),
           path.join(cur, "bin", "orca.cmd"),
         );
-      } else {
-        out.push(
-          path.join(cur, "resources", "bin", "orca"),
-          path.join(cur, "bin", "orca"),
-        );
       }
       const next = path.dirname(cur);
       if (next === cur) break;
@@ -1362,35 +1464,68 @@ function collectRuntimeRelativeCandidates(
   return out;
 }
 
-export function resolveLocalOrcaCli(options?: {
-  cwd?: string;
-  execPath?: string;
-  platform?: string;
-  env?: Record<string, string | undefined>;
-  homedir?: string;
-}): ResolvedOrcaCli | null {
+function collectLinuxRuntimeRelativeCandidates(
+  startDirs: readonly string[],
+  binName: "orca-ide" | "orca",
+): string[] {
+  const out: string[] = [];
+  for (const startDir of startDirs) {
+    if (!startDir) continue;
+    let cur = path.resolve(startDir);
+    for (let depth = 0; depth < 8; depth++) {
+      // Stop before system prefixes `/` or `/usr` so walking up `cwd` (e.g. `/home/...`) or
+      // `execPath` (e.g. `/usr/bin/node`) never prematurely probes `/bin/orca*` or `/usr/bin/orca*`.
+      if (cur === "/" || cur === "/usr") break;
+      out.push(
+        path.join(cur, "resources", "bin", binName),
+        path.join(cur, "bin", binName),
+      );
+      const next = path.dirname(cur);
+      if (next === cur) break;
+      cur = next;
+    }
+  }
+  return out;
+}
+
+export function listLocalOrcaCliCandidates(options?: ResolveLocalOrcaCliOptions): string[] {
   const plat = options?.platform ?? updaterRuntime.platform();
   const env = options?.env ?? process.env;
   const home = options?.homedir ?? os.homedir();
   const cwd = options?.cwd ?? process.cwd();
   const execDir = path.dirname(options?.execPath ?? process.execPath);
+  const includeSystemPaths = options?.includeSystemPaths ?? true;
 
-  const candidates: string[] = [
-    ...collectRuntimeRelativeCandidates([cwd, execDir], plat),
-  ];
+  const candidates: string[] = [];
+
+  const pathEnv = env.PATH || env.Path || "";
+  const pathDirs = pathEnv
+    ? pathEnv
+        .split(plat === "win32" ? ";" : ":")
+        .map((rawDir) => rawDir.trim())
+        .filter((dir) => dir.length > 0)
+    : [];
 
   if (plat === "darwin") {
+    candidates.push(...collectRuntimeRelativeCandidates([cwd, execDir], plat));
+    if (includeSystemPaths) {
+      candidates.push("/Applications/Orca.app/Contents/Resources/bin/orca");
+    }
     candidates.push(
-      "/Applications/Orca.app/Contents/Resources/bin/orca",
       path.join(home, "Applications", "Orca.app", "Contents", "Resources", "bin", "orca"),
-      "/opt/homebrew/bin/orca",
-      "/usr/local/bin/orca",
-      path.join(home, ".local", "bin", "orca"),
     );
+    if (includeSystemPaths) {
+      candidates.push("/opt/homebrew/bin/orca", "/usr/local/bin/orca");
+    }
+    candidates.push(path.join(home, ".local", "bin", "orca"));
+    for (const dir of pathDirs) {
+      candidates.push(path.join(dir, "orca"));
+    }
   } else if (plat === "win32") {
     const lad = env.LOCALAPPDATA || path.join(home, "AppData", "Local");
     const pf = env.ProgramFiles || "C:\\Program Files";
     candidates.push(
+      ...collectRuntimeRelativeCandidates([cwd, execDir], plat),
       path.join(lad, "Programs", "Orca", "resources", "bin", "orca.exe"),
       path.join(lad, "Programs", "Orca", "resources", "bin", "orca.cmd"),
       path.join(lad, "Orca", "resources", "bin", "orca.exe"),
@@ -1398,27 +1533,62 @@ export function resolveLocalOrcaCli(options?: {
       path.join(pf, "Orca", "resources", "bin", "orca.cmd"),
       path.join(home, ".local", "bin", "orca.exe"),
     );
+    for (const dir of pathDirs) {
+      candidates.push(path.join(dir, "orca.exe"), path.join(dir, "orca.cmd"));
+    }
   } else {
+    // Linux: prioritize official `orca-ide` CLI across runtime-relative, standard locations,
+    // and PATH before falling back to legacy/self-built `orca` (never hardcoding `/usr/bin/orca`).
     candidates.push(
-      path.join(home, ".local", "bin", "orca"),
-      "/usr/local/bin/orca",
-      "/usr/bin/orca",
+      ...collectLinuxRuntimeRelativeCandidates([cwd, execDir], "orca-ide"),
+      path.join(
+        home,
+        ".local",
+        "share",
+        "token-matrix",
+        "apps",
+        "orca-unpacked",
+        "squashfs-root",
+        "resources",
+        "bin",
+        "orca-ide",
+      ),
+      path.join(home, ".local", "bin", "orca-ide"),
     );
-  }
+    if (includeSystemPaths) {
+      candidates.push(
+        "/usr/local/bin/orca-ide",
+        "/usr/bin/orca-ide",
+        "/opt/Orca/resources/bin/orca-ide",
+        "/opt/orca-ide/resources/bin/orca-ide",
+        "/opt/orca/resources/bin/orca-ide",
+      );
+    }
+    for (const dir of pathDirs) {
+      candidates.push(path.join(dir, "orca-ide"));
+    }
 
-  const pathEnv = env.PATH || env.Path || "";
-  if (pathEnv) {
-    const delim = plat === "win32" ? ";" : ":";
-    for (const rawDir of pathEnv.split(delim)) {
-      const dir = rawDir.trim();
-      if (!dir) continue;
-      if (plat === "win32") {
-        candidates.push(path.join(dir, "orca.exe"), path.join(dir, "orca.cmd"));
-      } else {
-        candidates.push(path.join(dir, "orca"));
-      }
+    // Legacy fallback: non-GNOME `orca` CLI (still filtered by `isGnomeScreenReaderOrca`).
+    candidates.push(
+      ...collectLinuxRuntimeRelativeCandidates([cwd, execDir], "orca"),
+      path.join(home, ".local", "bin", "orca"),
+    );
+    if (includeSystemPaths) {
+      candidates.push("/usr/local/bin/orca");
+    }
+    for (const dir of pathDirs) {
+      candidates.push(path.join(dir, "orca"));
     }
   }
+
+  return candidates;
+}
+
+export function resolveLocalOrcaCli(options?: ResolveLocalOrcaCliOptions): ResolvedOrcaCli | null {
+  const plat = options?.platform ?? updaterRuntime.platform();
+  const env = options?.env ?? process.env;
+  const isLinux = plat !== "darwin" && plat !== "win32";
+  const candidates = listLocalOrcaCliCandidates(options);
 
   const seen = new Set<string>();
   for (const cand of candidates) {
@@ -1430,6 +1600,7 @@ export function resolveLocalOrcaCli(options?: {
       if (!fs.existsSync(cand)) continue;
       if (!fs.statSync(cand).isFile()) continue;
       if (isGuiOrcaBinary(cand)) continue;
+      if (isLinux && isGnomeScreenReaderOrca(cand)) continue;
 
       if (plat === "win32" && cand.toLowerCase().endsWith(".cmd")) {
         return {

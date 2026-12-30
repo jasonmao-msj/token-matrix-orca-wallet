@@ -523,7 +523,7 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
     // Initially signed out -> status bar shows 未登录
     const initial = (await worker.request("wallet:getState")) as unknown as WalletSummary;
     assert.equal(initial.authStatus, "signed_out");
-    assert.equal(initial.pluginVersion, "1.3.0");
+    assert.equal(initial.pluginVersion, "1.3.1");
 
     // Start Scheme A browser OAuth -> clean authorize URL with PKCE challenge & loopback redirect_uri
     const started = (await worker.request("wallet:startBrowserAuth")) as unknown as StartAuthResult;
@@ -551,8 +551,8 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
     assert.equal(signedIn.account.nickname, "RealUser");
     assert.equal(signedIn.balanceYuan, 186.4);
     assert.equal(signedIn.models.length, 2);
-    assert.equal(signedIn.updateVisible, true, "remote v1.4.0 > v1.3.0 should surface update notice");
-    assert.equal(mock.getStats().lastOverviewPluginVersion, "1.3.0");
+    assert.equal(signedIn.updateVisible, true, "remote v1.4.0 > v1.3.1 should surface update notice");
+    assert.equal(mock.getStats().lastOverviewPluginVersion, "1.3.1");
 
     // Concurrent wallet:refresh calls settle with refreshing === false and update low-balance tone
     mock.setBalance(6.8);
@@ -2287,6 +2287,270 @@ test("resolveLocalOrcaCli skips GUI Orca.exe next to resources/app.asar and pref
       homedir: tmpRoot,
     });
     assert.equal(resolvedWin?.command, cliExe);
+    assert.deepEqual(resolvedWin?.prefixArgs, []);
+
+    // Windows .cmd wrapper resolution via ComSpec
+    const winCmdDir = path.join(tmpRoot, "win-cmd");
+    fs.mkdirSync(winCmdDir, { recursive: true });
+    const cliCmd = path.join(winCmdDir, "orca.cmd");
+    fs.writeFileSync(cliCmd, "@echo off\r\n", "utf8");
+    const resolvedWinCmd = updaterMod.resolveLocalOrcaCli({
+      platform: "win32",
+      cwd: tmpRoot,
+      execPath: path.join(tmpRoot, "node.exe"),
+      env: {
+        PATH: winCmdDir,
+        LOCALAPPDATA: tmpRoot,
+        ProgramFiles: tmpRoot,
+        ComSpec: "C:\\Windows\\System32\\cmd.exe",
+      },
+      homedir: tmpRoot,
+      includeSystemPaths: false,
+    });
+    assert.equal(resolvedWinCmd?.command, "C:\\Windows\\System32\\cmd.exe");
+    assert.deepEqual(resolvedWinCmd?.prefixArgs, ["/d", "/s", "/c", cliCmd]);
+
+    // macOS layout: Orca.app/Contents/MacOS/Orca (GUI) vs Orca.app/Contents/Resources/bin/orca (CLI)
+    const macApp = path.join(tmpRoot, "Orca.app");
+    const macGui = path.join(macApp, "Contents", "MacOS", "Orca");
+    const macCli = path.join(macApp, "Contents", "Resources", "bin", "orca");
+    fs.mkdirSync(path.dirname(macGui), { recursive: true });
+    fs.mkdirSync(path.dirname(macCli), { recursive: true });
+    fs.writeFileSync(macGui, "gui", "utf8");
+    fs.writeFileSync(macCli, "#!/usr/bin/env bash\necho 1.4.314\n", "utf8");
+
+    const macGuiLink = path.join(tmpRoot, "orca-gui-link");
+    fs.symlinkSync(macGui, macGuiLink);
+    assert.equal(updaterMod.isGuiOrcaBinary(macGui), true);
+    assert.equal(updaterMod.isGuiOrcaBinary(macGuiLink), true);
+    assert.equal(updaterMod.isGuiOrcaBinary(macCli), false);
+
+    const resolvedMac = updaterMod.resolveLocalOrcaCli({
+      platform: "darwin",
+      cwd: tmpRoot,
+      execPath: macGui,
+      env: { PATH: path.dirname(macGui) },
+      homedir: tmpRoot,
+      includeSystemPaths: false,
+    });
+    assert.equal(resolvedMac?.command, macCli);
+    assert.deepEqual(resolvedMac?.prefixArgs, []);
+
+    // macOS homedir ~/Applications/Orca.app & PATH fallback
+    const macHome = path.join(tmpRoot, "mac-home");
+    const macUserCli = path.join(
+      macHome,
+      "Applications",
+      "Orca.app",
+      "Contents",
+      "Resources",
+      "bin",
+      "orca",
+    );
+    fs.mkdirSync(path.dirname(macUserCli), { recursive: true });
+    fs.writeFileSync(macUserCli, "#!/usr/bin/env bash\necho 1.4.314\n", "utf8");
+    const resolvedMacHome = updaterMod.resolveLocalOrcaCli({
+      platform: "darwin",
+      cwd: macHome,
+      execPath: path.join(macHome, "node"),
+      env: { PATH: "" },
+      homedir: macHome,
+      includeSystemPaths: false,
+    });
+    assert.equal(resolvedMacHome?.command, macUserCli);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("isGnomeScreenReaderOrca detects /usr/bin/orca, Python shebangs, and GNOME markers while allowing native ELF and StablyAI CLIs", () => {
+  const tmpRoot = path.join(os.tmpdir(), `tm-gnome-test-${crypto.randomBytes(6).toString("hex")}`);
+  fs.mkdirSync(tmpRoot, { recursive: true });
+  try {
+    // Distro `/usr/bin/orca` fails closed unless unmistakably ELF
+    assert.equal(updaterMod.isGnomeScreenReaderOrca("/usr/bin/orca"), true);
+
+    const pyDirect = path.join(tmpRoot, "orca-py-direct");
+    fs.writeFileSync(pyDirect, "#!/usr/bin/python3\nfrom orca import orca\norca.main()\n", "utf8");
+    assert.equal(updaterMod.isGnomeScreenReaderOrca(pyDirect), true);
+
+    const pyEnv = path.join(tmpRoot, "orca-py-env");
+    fs.writeFileSync(pyEnv, "#!/usr/bin/env python3\nimport pyatspi\n", "utf8");
+    assert.equal(updaterMod.isGnomeScreenReaderOrca(pyEnv), true);
+
+    const shWrapperOrcaModule = path.join(tmpRoot, "orca-sh-module");
+    fs.writeFileSync(shWrapperOrcaModule, "#!/bin/sh\nexec python3 -m orca.orca \"$@\"\n", "utf8");
+    assert.equal(updaterMod.isGnomeScreenReaderOrca(shWrapperOrcaModule), true);
+
+    const shWrapperScreenReader = path.join(tmpRoot, "orca-sh-sr");
+    fs.writeFileSync(
+      shWrapperScreenReader,
+      "#!/bin/sh\n# GNOME Screen Reader launcher\nexec /usr/libexec/orca \"$@\"\n",
+      "utf8",
+    );
+    assert.equal(updaterMod.isGnomeScreenReaderOrca(shWrapperScreenReader), true);
+
+    const elfBinary = path.join(tmpRoot, "orca-elf");
+    fs.writeFileSync(
+      elfBinary,
+      Buffer.concat([
+        Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]),
+        Buffer.from("stablyai-orca-cli screen reader binary"),
+      ]),
+    );
+    assert.equal(updaterMod.isGnomeScreenReaderOrca(elfBinary), false);
+
+    const bashCli = path.join(tmpRoot, "orca-ide-bash");
+    fs.writeFileSync(
+      bashCli,
+      "#!/usr/bin/env bash\nset -euo pipefail\nELECTRON_RUN_AS_NODE=1 exec \"$ELECTRON\" \"$CLI\" \"$@\"\n",
+      "utf8",
+    );
+    assert.equal(updaterMod.isGnomeScreenReaderOrca(bashCli), false);
+
+    const nodeCli = path.join(tmpRoot, "orca-ide-node");
+    fs.writeFileSync(nodeCli, "#!/usr/bin/env node\nconsole.log('1.4.314');\n", "utf8");
+    assert.equal(updaterMod.isGnomeScreenReaderOrca(nodeCli), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("resolveLocalOrcaCli on Linux prioritizes orca-ide (resources/bin, ~/.local/bin, PATH), skips GNOME Screen Reader, and returns null when only GNOME exists", () => {
+  const tmpRoot = path.join(os.tmpdir(), `tm-linux-cli-${crypto.randomBytes(6).toString("hex")}`);
+  fs.mkdirSync(tmpRoot, { recursive: true });
+  try {
+    const home = path.join(tmpRoot, "home");
+    const gnomeBinDir = path.join(tmpRoot, "usr-bin");
+    const customPathDir = path.join(tmpRoot, "custom-bin");
+    const appRoot = path.join(tmpRoot, "orca-unpacked", "squashfs-root");
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(gnomeBinDir, { recursive: true });
+    fs.mkdirSync(customPathDir, { recursive: true });
+    fs.mkdirSync(path.join(appRoot, "resources", "bin"), { recursive: true });
+    fs.mkdirSync(path.join(appRoot, "bin"), { recursive: true });
+
+    // 1) Candidate list contract: `orca-ide` precedes legacy `orca`, includes standard Linux paths,
+    //    and NEVER hardcodes `/usr/bin/orca` or `/bin/orca` even when cwd/execPath walk near `/` or `/usr`.
+    const cands = updaterMod.listLocalOrcaCliCandidates({
+      platform: "linux",
+      cwd: "/home/demo/project",
+      execPath: "/usr/bin/node",
+      env: { PATH: customPathDir },
+      homedir: home,
+    });
+    assert.equal(cands.includes("/usr/bin/orca"), false, "Linux candidates must never hardcode /usr/bin/orca");
+    assert.equal(cands.includes("/bin/orca"), false, "Linux runtime-relative walk must never probe /bin/orca");
+    assert.ok(cands.includes(path.join(home, ".local", "bin", "orca-ide")));
+    assert.ok(cands.includes("/usr/local/bin/orca-ide"));
+    assert.ok(cands.includes("/usr/bin/orca-ide"));
+    assert.ok(cands.includes("/opt/Orca/resources/bin/orca-ide"));
+    const pathIdeIdx = cands.indexOf(path.join(customPathDir, "orca-ide"));
+    const legacyLocalIdx = cands.indexOf(path.join(home, ".local", "bin", "orca"));
+    assert.ok(pathIdeIdx >= 0 && legacyLocalIdx > pathIdeIdx, "all orca-ide candidates must precede legacy orca");
+
+    // Seed GNOME Screen Reader at the front of PATH
+    const gnomeOrca = path.join(gnomeBinDir, "orca");
+    fs.writeFileSync(
+      gnomeOrca,
+      "#!/usr/bin/python3\n# Orca Screen Reader 46.1\nfrom orca import orca\nsys.exit(orca.main())\n",
+      "utf8",
+    );
+
+    // Seed GUI Electron binary & AppRun alongside resources/app.asar, plus AppImage symlink
+    const appGui = path.join(appRoot, "orca");
+    const appRun = path.join(appRoot, "AppRun");
+    const appImage = path.join(tmpRoot, "Orca.AppImage");
+    const appImageLink = path.join(home, ".local", "bin", "orca");
+    fs.mkdirSync(path.dirname(appImageLink), { recursive: true });
+    fs.writeFileSync(path.join(appRoot, "resources", "app.asar"), "asar", "utf8");
+    fs.writeFileSync(appGui, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]));
+    fs.writeFileSync(appRun, "#!/bin/sh\nexec ./orca\n", "utf8");
+    fs.writeFileSync(appImage, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]));
+    fs.symlinkSync(appImage, appImageLink);
+
+    assert.equal(updaterMod.isGuiOrcaBinary(appGui), true);
+    assert.equal(updaterMod.isGuiOrcaBinary(appRun), true);
+    assert.equal(updaterMod.isGuiOrcaBinary(appImageLink), true);
+
+    // 2) Only GNOME Screen Reader + GUI binaries present -> must return null (never execute GNOME or GUI)
+    const onlyGnome = updaterMod.resolveLocalOrcaCli({
+      platform: "linux",
+      cwd: home,
+      execPath: appGui,
+      env: { PATH: `${appRoot}:${gnomeBinDir}:${customPathDir}` },
+      homedir: home,
+      includeSystemPaths: false,
+    });
+    assert.equal(onlyGnome, null, "must return null when only GNOME Screen Reader and GUI binaries exist");
+
+    // 3) Only GNOME Screen Reader earlier in PATH + real native legacy `orca` later in PATH -> skips GNOME, hits native `orca`
+    const nativeLegacyOrca = path.join(customPathDir, "orca");
+    fs.writeFileSync(
+      nativeLegacyOrca,
+      Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]),
+    );
+    const resolvedLegacy = updaterMod.resolveLocalOrcaCli({
+      platform: "linux",
+      cwd: home,
+      execPath: "/usr/bin/node",
+      env: { PATH: `${gnomeBinDir}:${customPathDir}` },
+      homedir: home,
+      includeSystemPaths: false,
+    });
+    assert.equal(resolvedLegacy?.command, nativeLegacyOrca);
+
+    // 4) `orca-ide` later in PATH beats earlier GNOME `orca` and even native `orca` in PATH
+    const pathOrcaIde = path.join(customPathDir, "orca-ide");
+    fs.writeFileSync(pathOrcaIde, "#!/usr/bin/env bash\necho 1.4.314\n", "utf8");
+    const resolvedPathIde = updaterMod.resolveLocalOrcaCli({
+      platform: "linux",
+      cwd: home,
+      execPath: "/usr/bin/node",
+      env: { PATH: `${gnomeBinDir}:${customPathDir}` },
+      homedir: home,
+      includeSystemPaths: false,
+    });
+    assert.equal(resolvedPathIde?.command, pathOrcaIde);
+
+    // 5) `~/.local/bin/orca-ide` beats `PATH/orca-ide`
+    const localBinIde = path.join(home, ".local", "bin", "orca-ide");
+    fs.writeFileSync(localBinIde, "#!/usr/bin/env bash\necho 1.4.314\n", "utf8");
+    const resolvedLocalBinIde = updaterMod.resolveLocalOrcaCli({
+      platform: "linux",
+      cwd: home,
+      execPath: "/usr/bin/node",
+      env: { PATH: `${gnomeBinDir}:${customPathDir}` },
+      homedir: home,
+      includeSystemPaths: false,
+    });
+    assert.equal(resolvedLocalBinIde?.command, localBinIde);
+
+    // 6) Runtime-relative `bin/orca-ide` and `resources/bin/orca-ide` beat `~/.local/bin/orca-ide`
+    const relBinIde = path.join(appRoot, "bin", "orca-ide");
+    fs.writeFileSync(relBinIde, "#!/usr/bin/env bash\necho 1.4.314\n", "utf8");
+    const resolvedRelBin = updaterMod.resolveLocalOrcaCli({
+      platform: "linux",
+      cwd: home,
+      execPath: appGui,
+      env: { PATH: `${gnomeBinDir}:${customPathDir}` },
+      homedir: home,
+      includeSystemPaths: false,
+    });
+    assert.equal(resolvedRelBin?.command, relBinIde);
+
+    const relResourcesBinIde = path.join(appRoot, "resources", "bin", "orca-ide");
+    fs.writeFileSync(relResourcesBinIde, "#!/usr/bin/env bash\necho 1.4.314\n", "utf8");
+    assert.equal(updaterMod.isGuiOrcaBinary(relResourcesBinIde), false);
+    const resolvedRelResources = updaterMod.resolveLocalOrcaCli({
+      platform: "linux",
+      cwd: home,
+      execPath: appGui,
+      env: { PATH: `${gnomeBinDir}:${customPathDir}` },
+      homedir: home,
+      includeSystemPaths: false,
+    });
+    assert.equal(resolvedRelResources?.command, relResourcesBinIde);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
@@ -2470,7 +2734,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       // Fire summary poll too so we assert X-Plugin-Version on /summary
       scheduler2.fireActiveTimer();
       await waitFor(() => mock.getStats().summaryCalls >= 1, "summary called");
-      assert.equal(mock.getStats().lastSummaryPluginVersion, "1.3.0");
+      assert.equal(mock.getStats().lastSummaryPluginVersion, "1.3.1");
 
       const applyRes = (await worker2.request("wallet:applyUpdate")) as unknown as ApplyUpdateResult;
       assert.equal(applyRes.ok, true);
@@ -2492,7 +2756,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       const storedCache = worker2.host.data().storage["wallet.cache.v1"] as {
         pendingUpdate?: { fromVersion: string; targetVersion: string; startedAtMs: number } | null;
       };
-      assert.equal(storedCache.pendingUpdate?.fromVersion, "1.3.0");
+      assert.equal(storedCache.pendingUpdate?.fromVersion, "1.3.1");
       assert.equal(storedCache.pendingUpdate?.targetVersion, "1.4.0");
 
       // Verify detached reload scheduled after 60ms with hardcoded "local.wallet"
@@ -2505,7 +2769,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       workerMod.setWorkerRuntimeForTest(null);
     }
 
-    // 4) Next activate() with pendingUpdate targetVersion <= PLUGIN_VERSION (1.3.0) surfaces justUpdatedVersion once & clears storage
+    // 4) Next activate() with pendingUpdate targetVersion <= PLUGIN_VERSION (1.3.1) surfaces justUpdatedVersion once & clears storage
     const scheduler3 = createFakeScheduler(1_760_000_010_000, 0.5);
     workerMod.setWorkerRuntimeForTest(scheduler3.overrides);
     const worker3 = await mountWorker(workerMod, {
@@ -2532,8 +2796,8 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
             lastOverviewAtMs: 0,
             lastAlertLevel: "normal",
             pendingUpdate: {
-              fromVersion: "1.2.2",
-              targetVersion: "1.3.0",
+              fromVersion: "1.3.0",
+              targetVersion: "1.3.1",
               startedAtMs: 1_760_000_005_000,
             },
           },
@@ -2548,7 +2812,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       assert.equal(storedAfterActivate.pendingUpdate, null, "pendingUpdate cleared on successful activation");
 
       const firstOpen = (await worker3.request("wallet:panelOpened")) as unknown as WalletSummary;
-      assert.equal(firstOpen.justUpdatedVersion, "1.3.0", "remounted panel receives justUpdatedVersion once");
+      assert.equal(firstOpen.justUpdatedVersion, "1.3.1", "remounted panel receives justUpdatedVersion once");
 
       const secondRead = (await worker3.request("wallet:getState")) as unknown as WalletSummary;
       assert.equal(secondRead.justUpdatedVersion, null, "justUpdatedVersion cleared after panel consumed it");
@@ -3340,7 +3604,7 @@ test("v1.3.0 worker HTTP E2E: pure subscription ¥0 suppresses low-balance alert
   }
 });
 
-test("v1.3.0 static contract guardrails: zero permission drift, version lockstep 1.3.0, read-only panel UI, and zero forbidden terminology", () => {
+test("v1.3.1 static contract guardrails: zero permission drift, version lockstep 1.3.1, read-only panel UI, and zero forbidden terminology", () => {
   const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, "orca-plugin.json"), "utf8")) as {
     version: string;
@@ -3352,9 +3616,9 @@ test("v1.3.0 static contract guardrails: zero permission drift, version lockstep
   const panelHtml = fs.readFileSync(path.join(rootDir, "src", "panel.html"), "utf8");
   const readme = fs.readFileSync(path.join(rootDir, "README.md"), "utf8");
 
-  // 1) Version 1.3.0 lockstep
-  assert.equal(manifest.version, "1.3.0");
-  assert.ok(workerSrc.includes('const PLUGIN_VERSION = "1.3.0";'));
+  // 1) Version 1.3.1 lockstep
+  assert.equal(manifest.version, "1.3.1");
+  assert.ok(workerSrc.includes('const PLUGIN_VERSION = "1.3.1";'));
 
   // 2) Zero permission/command expansion (enables Ed25519 silent in-place hot update from v1.2.x)
   assert.deepEqual(

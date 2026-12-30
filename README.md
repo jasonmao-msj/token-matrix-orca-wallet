@@ -2,7 +2,7 @@
 
 在 Orca 底部状态栏与右侧边栏查看 Token Matrix 当前订阅进度、模型钱包余额、今日/本月已用金额与本月模型分布（纯只读金额与百分比视图，零 Token 指标）。
 
-- **当前版本**：`1.3.0`（`manifestVersion: 2`，`pluginApi: 1`）
+- **当前版本**：`1.3.1`（`manifestVersion: 2`，`pluginApi: 1`）
 - **宿主版本要求**：`engines.orca >= 1.4.300`
 - **运行模型**：`trusted-worker`（保持 4 项最小权限不变：`storage:own`、`settings:own`、`secrets:own`、`notifications:show`，OAuth 仅维持 `wallet:read` 只读权限，支持 v1.2.x 原地静默热更新）
 
@@ -26,7 +26,7 @@
 - **COS 一键原地自更新与 Ed25519 签名校验（v1.2.0）**：
   - **独立安全更新通道**：对运行在 `~/.token-matrix/orca-wallet-plugin/current` 的 `local.wallet` 实例，点击「立即更新」后直接从硬编码官方源 `https://www.token-matrix.com/api/downloads/orca-wallet/bundle/<ver>`（支持已校验白名单镜像回退）下载签名更新包，全程禁用重定向凭据转发并启用手动重定向（最多 3 跳）+ DNS 私网 IP SSRF 防护 + 512 KiB 传输上限 + 2 MiB 流式解压上限。
   - **Ed25519 供应链锚点与结构白名单**：内置固定公钥 `k1` 校验规范载荷（`version`/`sha256`/`size`），校验 `schemaVersion: 1` 文件数组、路径白名单、大小写去重、无 BOM 清单、最小权限集及 3-way 版本锁步后，经跨进程 `.update.lock` 与两步原子重命名（含 Windows `EPERM/EACCES/EBUSY` 退避重试与失败自动回滚）切换 `current/` 目录，并通过分离式 `orca plugin update local.wallet --json` 无缝重载插件（绝不传入 `--approve`）。
-  - **宿主兼容性与权限门禁**：按 `minOrca` 懒检测并缓存 `orca --version`，不兼容时阻断下载并展示升级提示；若新版标记 `requiresReconsent`，引导用户至 Orca 插件设置或安装助手授权确认；对非 `current/` 的旧版内置目录绝不越权覆写或自卸载。
+  - **宿主兼容性与权限门禁**：按 `minOrca` 懒检测并缓存 `orca --version`（Linux 下优先定位 `orca-ide` 并精确过滤 GNOME Screen Reader `/usr/bin/orca`），不兼容时阻断下载并展示升级提示；若新版标记 `requiresReconsent`，引导用户至 Orca 插件设置或安装助手授权确认；对非 `current/` 的旧版内置目录绝不越权覆写或自卸载。
   - **发布打包与自动签名**：`scripts/pack-release.mjs` 与 `.github/workflows/release.yml` 在推送 `v*` 标签时自动完成类型检查、3-way 版本锁步、确定性 `.bundle.json.gz` 打包、Ed25519 签名与 `k1` 自检、原子草稿转正式 GitHub Release 及可选 HMAC Webhook 推送。
 
 ## 命令与设置
