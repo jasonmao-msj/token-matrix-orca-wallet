@@ -25,6 +25,7 @@ export interface SubscriptionWindow {
 export interface SubscriptionFamilyCap {
   family: string;
   label: string;
+  color?: string;
   remainingPct: number;
   capPct?: number;
   window?: string;

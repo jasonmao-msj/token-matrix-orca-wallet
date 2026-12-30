@@ -17,6 +17,10 @@
       --green-fg: #ffffff;
       --warn: #f59e0b;
       --danger: #ef4444;
+      --family-claude: #10b981;
+      --family-gpt: #3b82f6;
+      --family-gemini: #f59e0b;
+      --family-grok: #cbd5e1;
       --tm-bezel-bg: radial-gradient(circle at 82% 17%, rgba(60, 212, 137, 0.54) 0%, rgba(18, 122, 75, 0.18) 46%, transparent 72%), linear-gradient(135deg, #1e6f48 0%, #113f29 52%, #071e14 100%);
       --tm-bezel-shadow: 0 2px 6px rgba(0, 0, 0, 0.42), inset 0 0 0 1px rgba(255, 255, 255, 0.16);
       --tm-wm: linear-gradient(102deg, #ffffff 0%, #f1fcf6 38%, #c5f7dd 64%, #76ebb0 84%, #10b981 100%);
@@ -31,6 +35,10 @@
       --border: var(--orca-border-subtle, rgba(17, 24, 39, 0.09));
       --hover: var(--orca-bg-hover, rgba(17, 24, 39, 0.045));
       --surface-subtle: var(--orca-bg-elevated, rgba(17, 24, 39, 0.035));
+      --family-claude: #059669;
+      --family-gpt: #2563eb;
+      --family-gemini: #d97706;
+      --family-grok: #1e293b;
       --tm-bezel-shadow: 0 2px 6px rgba(3, 23, 14, 0.18), inset 0 0 0 1px rgba(255, 255, 255, 0.18);
       --tm-wm: linear-gradient(102deg, #03170e 0%, #08482c 30%, #088f4c 58%, #07c160 80%, #44e391 100%);
     }
@@ -1856,12 +1864,162 @@
       return { kind: "normal", label: "正常" };
     }
 
-    function familyDotColor(family) {
-      const f = String(family || "").toLowerCase();
-      if (f === "claude") return "#10b981";
-      if (f === "gpt" || f === "openai") return "#3b82f6";
-      if (f === "gemini") return "#f59e0b";
-      return "#8b5cf6";
+    // Keep synchronized with src/model-families.ts (guarded by worker.test.ts).
+    const MODEL_FAMILY_SPECS = Object.freeze([
+      Object.freeze({
+        key: "claude",
+        label: "Claude",
+        color: "#10b981",
+        cssVar: "--family-claude",
+        aliases: Object.freeze(["anthropic"]),
+        prefixes: Object.freeze(["claude", "anthropic"]),
+      }),
+      Object.freeze({
+        key: "gpt",
+        label: "GPT",
+        color: "#3b82f6",
+        cssVar: "--family-gpt",
+        aliases: Object.freeze(["openai", "codex"]),
+        prefixes: Object.freeze(["gpt", "openai", "codex", "chatgpt"]),
+      }),
+      Object.freeze({
+        key: "gemini",
+        label: "Gemini",
+        color: "#f59e0b",
+        cssVar: "--family-gemini",
+        aliases: Object.freeze(["google", "google-gemini"]),
+        prefixes: Object.freeze(["gemini"]),
+      }),
+      Object.freeze({
+        key: "grok",
+        label: "Grok",
+        color: "#64748b",
+        cssVar: "--family-grok",
+        aliases: Object.freeze(["xai", "x-ai", "x.ai"]),
+        prefixes: Object.freeze(["grok", "xai", "x-ai", "x.ai"]),
+      }),
+    ]);
+
+    const FALLBACK_FAMILY_COLORS = Object.freeze([
+      "#8b5cf6",
+      "#0891b2",
+      "#ec4899",
+      "#ea580c",
+      "#0d9488",
+      "#6366f1",
+      "#f43f5e",
+      "#4d7c0f",
+      "#a855f7",
+      "#0284c7",
+    ]);
+
+    const GENERIC_FAMILIES = new Set(["", "other", "unknown", "default", "misc"]);
+    const SAFE_HEX_COLOR_RE = /^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i;
+    const MODEL_FAMILY_SPEC_BY_KEY = Object.freeze(
+      Object.fromEntries(MODEL_FAMILY_SPECS.map((spec) => [spec.key, spec])),
+    );
+    const MODEL_FAMILY_ALIAS_TO_KEY = Object.freeze(
+      Object.fromEntries(
+        MODEL_FAMILY_SPECS.flatMap((spec) => [
+          [spec.key, spec.key],
+          ...(spec.aliases || []).map((alias) => [alias.toLowerCase(), spec.key]),
+        ]),
+      ),
+    );
+
+    function matchesFamilyPrefix(value, prefix) {
+      if (value === prefix) return true;
+      if (!value.startsWith(prefix)) return false;
+      const next = value.charAt(prefix.length);
+      return (
+        next === "-" ||
+        next === "_" ||
+        next === "." ||
+        next === "/" ||
+        next === " " ||
+        (next >= "0" && next <= "9")
+      );
+    }
+
+    function matchKnownFamilyKey(rawLower) {
+      if (!rawLower) return null;
+      if (Object.prototype.hasOwnProperty.call(MODEL_FAMILY_ALIAS_TO_KEY, rawLower)) {
+        return MODEL_FAMILY_ALIAS_TO_KEY[rawLower];
+      }
+      for (const spec of MODEL_FAMILY_SPECS) {
+        const prefixes = spec.prefixes || [spec.key];
+        for (const prefix of prefixes) {
+          if (matchesFamilyPrefix(rawLower, prefix)) {
+            return spec.key;
+          }
+        }
+      }
+      return null;
+    }
+
+    function hashFamilyKey(key) {
+      let hash = 0x811c9dc5;
+      for (let i = 0; i < key.length; i++) {
+        hash ^= key.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193);
+      }
+      return hash >>> 0;
+    }
+
+    function normalizeModelFamily(family, modelId) {
+      const rawFamily = String(family || "").trim().toLowerCase();
+      const knownFromFamily = matchKnownFamilyKey(rawFamily);
+      if (knownFromFamily) return knownFromFamily;
+      const rawModel = String(modelId || "").trim().toLowerCase();
+      if (GENERIC_FAMILIES.has(rawFamily)) {
+        const knownFromModel = matchKnownFamilyKey(rawModel);
+        if (knownFromModel) return knownFromModel;
+      }
+      return rawFamily;
+    }
+
+    function formatFamilyLabel(family, modelId) {
+      const canonical = normalizeModelFamily(family, modelId);
+      if (canonical && Object.prototype.hasOwnProperty.call(MODEL_FAMILY_SPEC_BY_KEY, canonical)) {
+        return MODEL_FAMILY_SPEC_BY_KEY[canonical].label;
+      }
+      const trimmed = String(family || "").trim().slice(0, 24);
+      if (!trimmed) return "模型系列";
+      if (GENERIC_FAMILIES.has(trimmed.toLowerCase())) return "其他模型";
+      if (trimmed !== trimmed.toLowerCase()) return trimmed;
+      return (
+        trimmed
+          .split(/[-_\s/]+/)
+          .filter(Boolean)
+          .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+          .join(" ")
+          .slice(0, 24) || "模型系列"
+      );
+    }
+
+    function resolveFamilyColorCss(family, explicitColor, index, modelId) {
+      const canonical = normalizeModelFamily(family, modelId);
+      if (canonical && Object.prototype.hasOwnProperty.call(MODEL_FAMILY_SPEC_BY_KEY, canonical)) {
+        const spec = MODEL_FAMILY_SPEC_BY_KEY[canonical];
+        return spec.cssVar ? "var(" + spec.cssVar + ", " + spec.color + ")" : spec.color;
+      }
+      const trimmedColor = typeof explicitColor === "string" ? explicitColor.trim() : "";
+      if (trimmedColor && SAFE_HEX_COLOR_RE.test(trimmedColor)) {
+        return trimmedColor;
+      }
+      if (canonical && !GENERIC_FAMILIES.has(canonical)) {
+        return FALLBACK_FAMILY_COLORS[hashFamilyKey(canonical) % FALLBACK_FAMILY_COLORS.length];
+      }
+      const rawModel = String(modelId || "").trim().toLowerCase();
+      if (rawModel) {
+        return FALLBACK_FAMILY_COLORS[hashFamilyKey(rawModel) % FALLBACK_FAMILY_COLORS.length];
+      }
+      const safeIndex = Number.isFinite(Number(index)) ? Math.abs(Math.trunc(Number(index))) : 0;
+      return FALLBACK_FAMILY_COLORS[safeIndex % FALLBACK_FAMILY_COLORS.length];
+    }
+
+    function familyDotColor(family, explicitColor, index, modelId) {
+      return resolveFamilyColorCss(family, explicitColor, index, modelId);
     }
 
     function renderSubscription(s) {
@@ -1988,10 +2146,11 @@
         capsEl.innerHTML = "";
       } else {
         capsEl.classList.add("show");
-        const rowsHtml = caps.map((c) => {
+        const rowsHtml = caps.map((c, idx) => {
           const pct = clampPct(c.remainingPct);
           const isCapHit = Boolean(c.capped || pct <= 0);
-          const dotColor = familyDotColor(c.family);
+          const dotColor = familyDotColor(c.family, c.color, idx);
+          const capLabel = c.label || formatFamilyLabel(c.family);
           const metaParts = [];
           if (typeof c.capPct === "number" && c.capPct > 0) {
             metaParts.push("上限 " + clampPct(c.capPct) + "%");
@@ -2012,12 +2171,12 @@
             <div class="sub-bar-row">
               <div class="sub-bar-top">
                 <span class="sub-bar-left">
-                  <span class="sub-cap-name"><span class="dot" style="background:${dotColor}"></span>${escapeHtml(c.label || c.family)}</span>
+                  <span class="sub-cap-name"><span class="dot" style="background:${escapeHtml(dotColor)}"></span>${escapeHtml(capLabel)}</span>
                   ${metaText ? `<span class="sub-cap-meta">${escapeHtml(metaText)}</span>` : ""}
                 </span>
                 <span class="sub-bar-pct ${toneClass}">${pctLabel}</span>
               </div>
-              <div class="mbar"><div class="mbar-fill" style="width:${s.masked ? 0 : pct}%;background:${barColor}"></div></div>
+              <div class="mbar"><div class="mbar-fill" style="width:${s.masked ? 0 : pct}%;background:${escapeHtml(barColor)}"></div></div>
             </div>
           `;
         }).join("");
@@ -2207,18 +2366,21 @@
         if (s.models.length === 0) {
           listEl.innerHTML = '<div class="models-empty">本月暂无模型用量</div>';
         } else {
-          listEl.innerHTML = s.models.map((m) => `
+          listEl.innerHTML = s.models.map((m, idx) => {
+            const modelColor = resolveFamilyColorCss(m.family, m.color, idx, m.id);
+            return `
             <div class="model-row">
               <div class="model-top">
-                <span class="model-name"><span class="dot" style="background:${escapeHtml(m.color)}"></span>${escapeHtml(m.name)}</span>
+                <span class="model-name"><span class="dot" style="background:${escapeHtml(modelColor)}"></span>${escapeHtml(m.name)}</span>
                 <span class="model-right">
                   <span class="model-amt">${s.masked ? "****" : fmtMoney(m.spentYuan)}</span>
                   <span class="model-pct">${s.masked ? "--" : m.sharePct + "%"}</span>
                 </span>
               </div>
-              <div class="mbar"><div class="mbar-fill" style="width:${s.masked ? 0 : m.sharePct}%;background:${escapeHtml(m.color)}"></div></div>
+              <div class="mbar"><div class="mbar-fill" style="width:${s.masked ? 0 : m.sharePct}%;background:${escapeHtml(modelColor)}"></div></div>
             </div>
-          `).join("");
+          `;
+          }).join("");
         }
         requestAnimationFrame(updateScrollFade);
       }

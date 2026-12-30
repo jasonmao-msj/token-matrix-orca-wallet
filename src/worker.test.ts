@@ -12,6 +12,7 @@ import { readInstallerHandoff } from "./handoff";
 import type {
   ApplyUpdateResult,
   CompleteCodeResult,
+  ServerOverviewModel,
   ServerSubscriptionOverview,
   ServerSubscriptionSummary,
   StartAuthResult,
@@ -53,6 +54,7 @@ function startMockMatrixServer() {
   let overviewLevelOverride: "normal" | "low" | "critical" | null | undefined = undefined;
   let summarySubscriptionOverride: ServerSubscriptionSummary | null | undefined = undefined;
   let overviewSubscriptionOverride: ServerSubscriptionOverview | null | undefined = undefined;
+  let overviewModelsOverride: ServerOverviewModel[] | undefined = undefined;
   let updateDownloadUrl: string | undefined = undefined;
   let updateNoticeOverride: UpdateNotice | null | undefined = undefined;
   let customRouteHandler:
@@ -239,10 +241,11 @@ function startMockMatrixServer() {
             ...(overviewSubscriptionOverride !== undefined
               ? { subscription: overviewSubscriptionOverride }
               : {}),
-            models: [
-              { id: "claude-opus-4-6", name: "Claude Opus 4.6", family: "claude", spentE4: 582_000, spentYuan: 58.2, sharePct: 65 },
-              { id: "gpt-5.4-codex", name: "GPT-5.4 Codex", family: "gpt", spentE4: 314_000, spentYuan: 31.4, sharePct: 35 },
-            ],
+            models:
+              overviewModelsOverride ?? [
+                { id: "claude-opus-4-6", name: "Claude Opus 4.6", family: "claude", spentE4: 582_000, spentYuan: 58.2, sharePct: 65 },
+                { id: "gpt-5.4-codex", name: "GPT-5.4 Codex", family: "gpt", spentE4: 314_000, spentYuan: 31.4, sharePct: 35 },
+              ],
             config: {
               version: "cfg-test",
               labels: {
@@ -331,6 +334,9 @@ function startMockMatrixServer() {
     },
     setOverviewSubscription(sub: ServerSubscriptionOverview | null | undefined) {
       overviewSubscriptionOverride = sub;
+    },
+    setOverviewModels(models: ServerOverviewModel[] | undefined) {
+      overviewModelsOverride = models;
     },
     setUpdateDownloadUrl(url: string | undefined) {
       updateDownloadUrl = url;
@@ -4063,4 +4069,266 @@ test("P2 regressions: /overview derives fallback primaryWindow from windows[] an
     workerMod.setWorkerRuntimeForTest(null);
     mock.close();
   }
+});
+
+test("model-families registry: Grok (grok-4.7 / xai) & known families map declaratively and ignore list index", () => {
+  const HEX_RE = /^#[0-9a-f]{6}$/i;
+  const knownKeys = workerMod.MODEL_FAMILY_SPECS.map((s) => s.key);
+  assert.deepEqual(knownKeys, ["claude", "gpt", "gemini", "grok"]);
+
+  // Known specs use valid hex colors and remain strictly disjoint from the fallback palette
+  const knownColors = new Set(workerMod.MODEL_FAMILY_SPECS.map((s) => s.color.toLowerCase()));
+  assert.equal(knownColors.size, workerMod.MODEL_FAMILY_SPECS.length, "known family colors must be unique");
+  for (const spec of workerMod.MODEL_FAMILY_SPECS) {
+    assert.match(spec.color, HEX_RE, `${spec.key} color must be 6-digit hex`);
+  }
+  for (const fbColor of workerMod.FALLBACK_FAMILY_COLORS) {
+    assert.match(fbColor, HEX_RE, `fallback color ${fbColor} must be 6-digit hex`);
+    assert.equal(
+      knownColors.has(fbColor.toLowerCase()),
+      false,
+      `fallback color ${fbColor} must not collide with known family colors`,
+    );
+  }
+
+  // Grok exact, alias, and model-prefix resolution (including grok-4.7)
+  const grokSpec = workerMod.getModelFamilySpec("grok");
+  assert.ok(grokSpec, "grok must exist in declarative registry");
+  assert.equal(grokSpec.label, "Grok");
+  assert.equal(grokSpec.color, "#64748b");
+  assert.equal(grokSpec.cssVar, "--family-grok");
+
+  for (const [family, modelId] of [
+    ["grok", "grok-4.7"],
+    ["Grok", "grok-4.7"],
+    ["xai", "grok-4.7"],
+    ["x-ai", "grok-4.7"],
+    ["x.ai", "grok-4.7"],
+    ["grok-4.7", undefined],
+    ["", "grok-4.7"],
+    ["other", "grok-4.7"],
+  ] as const) {
+    assert.equal(workerMod.normalizeModelFamily(family, modelId), "grok");
+    assert.equal(workerMod.defaultFamilyLabel(family, modelId), "Grok");
+    for (const idx of [0, 1, 3, 7, 15]) {
+      assert.equal(
+        workerMod.colorForModel(family, idx, modelId),
+        grokSpec.color,
+        `grok color must stay stable regardless of list index=${idx}`,
+      );
+    }
+  }
+
+  // Existing families also stay index-independent (fixing legacy index <= 1 / <= 3 bug)
+  assert.equal(workerMod.colorForModel("claude", 4), "#10b981");
+  assert.equal(workerMod.colorForModel("anthropic", 9), "#10b981");
+  assert.equal(workerMod.colorForModel("gpt", 6), "#3b82f6");
+  assert.equal(workerMod.colorForModel("openai", 6), "#3b82f6");
+  assert.equal(workerMod.colorForModel("codex", 2), "#3b82f6");
+  assert.equal(workerMod.colorForModel("gemini", 8), "#f59e0b");
+  assert.equal(workerMod.colorForModel("google", 8), "#f59e0b");
+  assert.equal(workerMod.defaultFamilyLabel("anthropic"), "Claude");
+  assert.equal(workerMod.defaultFamilyLabel("openai"), "GPT");
+  assert.equal(workerMod.defaultFamilyLabel("google"), "Gemini");
+});
+
+test("model-families extensibility: 5th/6th+ unknown future platforms get deterministic vibrant colors & graceful labels", () => {
+  const HEX_RE = /^#[0-9a-f]{6}$/i;
+  const fallbackSet = new Set(workerMod.FALLBACK_FAMILY_COLORS);
+
+  // Unknown 5th, 6th, 7th+ platforms receive deterministic colors from FALLBACK_FAMILY_COLORS (never neutral gray or error)
+  const futurePlatforms = ["deepseek", "kimi", "qwen", "aurora-pro", "platform5", "platform6", "mistral"];
+  const assignedColors = new Map<string, string>();
+  for (const fam of futurePlatforms) {
+    const c0 = workerMod.colorForModel(fam, 0, `${fam}-v1`);
+    const c5 = workerMod.colorForModel(fam, 5, `${fam}-v2`);
+    const cUpper = workerMod.colorForModel(fam.toUpperCase(), 2);
+    assert.match(c0, HEX_RE);
+    assert.equal(fallbackSet.has(c0), true, `${fam} must resolve from FALLBACK_FAMILY_COLORS`);
+    assert.equal(c0, c5, `${fam} color must be hash-stable across list positions`);
+    assert.equal(c0, cUpper, `${fam} color must be case-insensitive`);
+    assignedColors.set(fam, c0);
+  }
+  assert.ok(new Set(assignedColors.values()).size >= 5, "distinct future platforms should spread across fallback palette");
+
+  // Graceful label formatting for unknown future families
+  assert.equal(workerMod.defaultFamilyLabel("deepseek"), "Deepseek");
+  assert.equal(workerMod.defaultFamilyLabel("DeepSeek"), "DeepSeek");
+  assert.equal(workerMod.defaultFamilyLabel("aurora-pro"), "Aurora Pro");
+  assert.equal(workerMod.defaultFamilyLabel("platform_6"), "Platform 6");
+  assert.equal(workerMod.defaultFamilyLabel("other"), "其他模型");
+  assert.equal(workerMod.defaultFamilyLabel("unknown"), "其他模型");
+  assert.equal(workerMod.defaultFamilyLabel(""), "模型系列");
+
+  // Empty / generic family falls back to modelId hash, then safe cyclic index (including negative/NaN)
+  const modelOnlyA = workerMod.colorForModel("", 0, "nebula-1.0");
+  const modelOnlyB = workerMod.colorForModel("other", 4, "nebula-1.0");
+  assert.equal(modelOnlyA, modelOnlyB, "generic family with same modelId must hash identically");
+  assert.equal(fallbackSet.has(modelOnlyA), true);
+
+  assert.equal(workerMod.colorForModel("", 0), workerMod.FALLBACK_FAMILY_COLORS[0]);
+  assert.equal(workerMod.colorForModel("", 1), workerMod.FALLBACK_FAMILY_COLORS[1]);
+  assert.equal(workerMod.colorForModel("", -3), workerMod.FALLBACK_FAMILY_COLORS[3]);
+  assert.equal(workerMod.colorForModel("", Number.NaN), workerMod.FALLBACK_FAMILY_COLORS[0]);
+
+  // Subscription familyCaps normalize grok/xai and future 5th/6th platforms with color & formatted label
+  const sub = workerMod.normalizeSubscription(
+    {
+      active: true,
+      planName: "Pro 订阅",
+      status: "active",
+      remainingPct: 80,
+      familyCaps: [
+        { family: "grok", remainingPct: 75, capPct: 30 },
+        { family: "xai", remainingPct: 60, capPct: 25 },
+        { family: "deepseek", remainingPct: 90, capPct: 20 },
+        { family: "aurora-pro", remainingPct: 88, capPct: 15 },
+      ],
+    },
+    "https://www.token-matrix.com",
+  )!;
+  assert.equal(sub.familyCaps.length, 4);
+  assert.equal(sub.familyCaps[0]?.family, "grok");
+  assert.equal(sub.familyCaps[0]?.label, "Grok");
+  assert.equal(sub.familyCaps[0]?.color, "#64748b");
+  assert.equal(sub.familyCaps[1]?.family, "grok");
+  assert.equal(sub.familyCaps[1]?.label, "Grok");
+  assert.equal(sub.familyCaps[1]?.color, "#64748b");
+  assert.equal(sub.familyCaps[2]?.family, "deepseek");
+  assert.equal(sub.familyCaps[2]?.label, "Deepseek");
+  assert.equal(sub.familyCaps[2]?.color, workerMod.colorForModel("deepseek"));
+  assert.equal(sub.familyCaps[3]?.family, "aurora-pro");
+  assert.equal(sub.familyCaps[3]?.label, "Aurora Pro");
+  assert.equal(sub.familyCaps[3]?.color, workerMod.colorForModel("aurora-pro"));
+});
+
+test("worker HTTP E2E: /overview renders Grok (grok-4.7) and future 5th/6th platforms with stable declarative colors", async () => {
+  const mock = startMockMatrixServer();
+  const origin = await mock.listen();
+  const scheduler = createFakeScheduler(Date.parse("2026-12-28T15:00:00Z"), 0.5);
+  workerMod.setWorkerRuntimeForTest(scheduler.overrides);
+
+  mock.setOverviewModels([
+    { id: "gpt-5.4-codex", name: "GPT-5.4 Codex", family: "gpt", spentE4: 320_000, spentYuan: 32.0, sharePct: 32 },
+    { id: "claude-opus-4-6", name: "Claude Opus 4.6", family: "claude", spentE4: 260_000, spentYuan: 26.0, sharePct: 26 },
+    { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", family: "gemini", spentE4: 140_000, spentYuan: 14.0, sharePct: 14 },
+    { id: "grok-4.7", name: "Grok 4.7", family: "grok", spentE4: 120_000, spentYuan: 12.0, sharePct: 12 },
+    { id: "grok-4.7-fast", name: "Grok 4.7 Fast", family: "", spentE4: 60_000, spentYuan: 6.0, sharePct: 6 },
+    { id: "deepseek-v3.2", name: "DeepSeek V3.2", family: "deepseek", spentE4: 60_000, spentYuan: 6.0, sharePct: 6 },
+    { id: "kimi-k2", name: "Kimi K2", family: "kimi", spentE4: 40_000, spentYuan: 4.0, sharePct: 4 },
+  ]);
+  mock.setOverviewSubscription({
+    active: true,
+    planName: "Pro 订阅",
+    status: "active",
+    remainingPct: 84,
+    familyCaps: [
+      { family: "grok", remainingPct: 70, capPct: 30 },
+      { family: "deepseek", remainingPct: 92, capPct: 20 },
+    ],
+    fallbackToPayg: true,
+    manageUrl: `${origin}/console/subscription`,
+  });
+
+  const worker = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: origin },
+      secrets: { "wallet.readToken": mock.token },
+    }),
+  });
+
+  try {
+    await worker.request("wallet:panelOpened");
+    await waitFor(() => mock.getStats().overviewCalls === 1, "multi-family overview loaded");
+    const state = (await worker.request("wallet:getState")) as unknown as WalletSummary;
+    assert.equal(state.models.length, 7);
+
+    const byId = new Map(state.models.map((m) => [m.id, m]));
+    assert.equal(byId.get("gpt-5.4-codex")?.color, "#3b82f6");
+    assert.equal(byId.get("claude-opus-4-6")?.color, "#10b981");
+    assert.equal(byId.get("gemini-2.5-pro")?.color, "#f59e0b");
+    assert.equal(byId.get("grok-4.7")?.color, "#64748b");
+    assert.equal(byId.get("grok-4.7-fast")?.color, "#64748b", "missing family falls back to grok-4.7 modelId prefix");
+    assert.equal(byId.get("deepseek-v3.2")?.color, workerMod.colorForModel("deepseek"));
+    assert.equal(byId.get("kimi-k2")?.color, workerMod.colorForModel("kimi"));
+    assert.notEqual(byId.get("deepseek-v3.2")?.color, byId.get("kimi-k2")?.color);
+
+    assert.equal(state.subscription?.familyCaps[0]?.family, "grok");
+    assert.equal(state.subscription?.familyCaps[0]?.label, "Grok");
+    assert.equal(state.subscription?.familyCaps[0]?.color, "#64748b");
+    assert.equal(state.subscription?.familyCaps[1]?.family, "deepseek");
+    assert.equal(state.subscription?.familyCaps[1]?.color, byId.get("deepseek-v3.2")?.color);
+  } finally {
+    await worker.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
+    mock.close();
+  }
+});
+
+test("panel.html family theme CSS vars, palette parity with model-families.ts, and XSS-safe color resolution", () => {
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const panelHtml = fs.readFileSync(path.join(rootDir, "src", "panel.html"), "utf8");
+
+  // 1) Theme CSS variables exist in both dark (:root) and light (html.light) blocks
+  const rootBlock = /:root\s*\{([\s\S]*?)\}/.exec(panelHtml)?.[1] ?? "";
+  const lightBlock = /html\.light\s*\{([\s\S]*?)\}/.exec(panelHtml)?.[1] ?? "";
+  for (const spec of workerMod.MODEL_FAMILY_SPECS) {
+    assert.ok(spec.cssVar, `known family ${spec.key} must declare cssVar`);
+    assert.ok(rootBlock.includes(`${spec.cssVar}:`), `:root must define ${spec.cssVar}`);
+    assert.ok(lightBlock.includes(`${spec.cssVar}:`), `html.light must define ${spec.cssVar}`);
+  }
+  // Grok uses high-contrast silver-slate on dark and deep obsidian charcoal on light
+  assert.ok(rootBlock.includes("--family-grok: #cbd5e1;"));
+  assert.ok(lightBlock.includes("--family-grok: #1e293b;"));
+
+  // 2) Extract inline panel family helpers and verify runtime parity with worker model-families.ts
+  const scriptContent = /<script\b[^>]*>([\s\S]*?)<\/script>/i.exec(panelHtml)?.[1] ?? "";
+  const startIdx = scriptContent.indexOf("const MODEL_FAMILY_SPECS =");
+  const endIdx = scriptContent.indexOf("function renderSubscription(");
+  assert.ok(startIdx >= 0 && endIdx > startIdx, "expected declarative family helpers in src/panel.html");
+  const snippet = scriptContent.slice(startIdx, endIdx);
+
+  const factory = new Function(
+    `${snippet}\nreturn { MODEL_FAMILY_SPECS, FALLBACK_FAMILY_COLORS, normalizeModelFamily, formatFamilyLabel, resolveFamilyColorCss, familyDotColor };`,
+  ) as () => {
+    MODEL_FAMILY_SPECS: ReadonlyArray<{ key: string; label: string; color: string; cssVar?: string }>;
+    FALLBACK_FAMILY_COLORS: readonly string[];
+    normalizeModelFamily: (family: string, modelId?: string) => string;
+    formatFamilyLabel: (family: string, modelId?: string) => string;
+    resolveFamilyColorCss: (family: string, explicitColor?: string, index?: number, modelId?: string) => string;
+    familyDotColor: (family: string, explicitColor?: string, index?: number, modelId?: string) => string;
+  };
+  const panelHelpers = factory();
+
+  assert.deepEqual(
+    panelHelpers.MODEL_FAMILY_SPECS.map((s) => ({ key: s.key, label: s.label, color: s.color, cssVar: s.cssVar })),
+    workerMod.MODEL_FAMILY_SPECS.map((s) => ({ key: s.key, label: s.label, color: s.color, cssVar: s.cssVar })),
+  );
+  assert.deepEqual([...panelHelpers.FALLBACK_FAMILY_COLORS], [...workerMod.FALLBACK_FAMILY_COLORS]);
+
+  // Known families resolve to theme-aware CSS variables with hex fallback
+  assert.equal(panelHelpers.resolveFamilyColorCss("grok", "#64748b", 0, "grok-4.7"), "var(--family-grok, #64748b)");
+  assert.equal(panelHelpers.resolveFamilyColorCss("xai", undefined, 3), "var(--family-grok, #64748b)");
+  assert.equal(panelHelpers.resolveFamilyColorCss("", undefined, 2, "grok-4.7"), "var(--family-grok, #64748b)");
+  assert.equal(panelHelpers.resolveFamilyColorCss("claude", "#10b981", 4), "var(--family-claude, #10b981)");
+  assert.equal(panelHelpers.resolveFamilyColorCss("gpt", "#3b82f6", 5), "var(--family-gpt, #3b82f6)");
+  assert.equal(panelHelpers.resolveFamilyColorCss("gemini", "#f59e0b", 6), "var(--family-gemini, #f59e0b)");
+
+  // Future unknown 5th/6th platforms match worker hashes 1:1
+  for (const fam of ["deepseek", "kimi", "qwen", "aurora-pro", "platform5", "platform6"]) {
+    assert.equal(
+      panelHelpers.familyDotColor(fam, undefined, 0),
+      workerMod.colorForModel(fam, 0),
+      `panel & worker colors must match for future family ${fam}`,
+    );
+    assert.equal(
+      panelHelpers.formatFamilyLabel(fam),
+      workerMod.defaultFamilyLabel(fam),
+      `panel & worker labels must match for future family ${fam}`,
+    );
+  }
+
+  // Reject unsafe CSS injection in explicitColor and fall back to safe deterministic hex
+  const sanitized = panelHelpers.resolveFamilyColorCss("deepseek", "red;background:url(https://evil.example)", 0);
+  assert.equal(sanitized, workerMod.colorForModel("deepseek", 0));
 });
