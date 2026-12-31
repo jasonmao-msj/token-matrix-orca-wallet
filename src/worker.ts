@@ -5,6 +5,15 @@ import type { JsonValue } from "orca/host";
 import type { OrcaWorkerApi } from "orca/worker";
 import { readInstallerHandoff } from "./handoff";
 import {
+  colorForModel,
+  defaultFamilyLabel,
+  FALLBACK_FAMILY_COLORS,
+  getModelFamilySpec,
+  hashFamilyKey,
+  MODEL_FAMILY_SPECS,
+  normalizeModelFamily,
+} from "./model-families";
+import {
   openWalletPanel,
   resetPanelOpenCacheForTest,
   type OpenWalletPanelResult,
@@ -43,7 +52,7 @@ import {
   stageAndSwapPluginDir,
 } from "./updater";
 
-const PLUGIN_VERSION = "1.3.1";
+const PLUGIN_VERSION = "1.4.0";
 const PENDING_UPDATE_TTL_MS = 5 * 60 * 1000;
 const APPLYING_UPDATE_FALLBACK_RESET_MS = 20_000;
 const DETACHED_RELOAD_DELAY_MS = 60;
@@ -153,18 +162,15 @@ export function setWorkerRuntimeForTest(overrides: WorkerRuntimeOverrides | null
   };
 }
 
-const MODEL_COLORS = [
-  "#10b981",
-  "#3b82f6",
-  "#8b5cf6",
-  "#f59e0b",
-  "#06b6d4",
-  "#ec4899",
-  "#84cc16",
-  "#14b8a6",
-  "#6366f1",
-  "#f97316",
-] as const;
+export {
+  colorForModel,
+  defaultFamilyLabel,
+  FALLBACK_FAMILY_COLORS,
+  getModelFamilySpec,
+  hashFamilyKey,
+  MODEL_FAMILY_SPECS,
+  normalizeModelFamily,
+};
 
 const SECURITY_HEADERS: Record<string, string> = {
   "content-type": "text/html; charset=utf-8",
@@ -531,14 +537,6 @@ function defaultWindowLabel(windowKey: string): string {
   return windowKey.trim().slice(0, 24) || "周期额度";
 }
 
-function defaultFamilyLabel(familyKey: string): string {
-  const k = familyKey.trim().toLowerCase();
-  if (k === "claude") return "Claude";
-  if (k === "gpt" || k === "openai") return "GPT";
-  if (k === "gemini") return "Gemini";
-  return familyKey.trim().slice(0, 24) || "模型系列";
-}
-
 function parseIsoTimestamp(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
@@ -635,8 +633,9 @@ function normalizeSubscriptionWindow(raw: unknown): SubscriptionWindow | null {
 function normalizeSubscriptionFamilyCap(raw: unknown): SubscriptionFamilyCap | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  const family = nonEmptyString(obj.family, "", 32).toLowerCase();
-  const label = nonEmptyString(obj.label ?? obj.name, defaultFamilyLabel(family), 32);
+  const rawFamily = nonEmptyString(obj.family, "", 32);
+  const family = normalizeModelFamily(rawFamily);
+  const label = nonEmptyString(obj.label ?? obj.name, defaultFamilyLabel(rawFamily || family), 32);
   const hasRemaining = typeof obj.remainingPct === "number" && Number.isFinite(obj.remainingPct);
   const hasUsed = typeof obj.usedPct === "number" && Number.isFinite(obj.usedPct);
   if (!family && !hasRemaining && !hasUsed) return null;
@@ -658,9 +657,11 @@ function normalizeSubscriptionFamilyCap(raw: unknown): SubscriptionFamilyCap | n
       : typeof obj.exhausted === "boolean"
         ? obj.exhausted
         : remainingPct <= 0;
+  const effectiveFamily = family || "other";
   return {
-    family: family || "other",
+    family: effectiveFamily,
     label,
+    color: colorForModel(effectiveFamily),
     remainingPct,
     ...(capPct !== undefined ? { capPct } : {}),
     ...(windowKey ? { window: windowKey } : {}),
@@ -1394,14 +1395,6 @@ function readRequestBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-function colorForModel(family: string, index: number): string {
-  const f = family.toLowerCase();
-  if (f === "claude" && index === 0) return "#10b981";
-  if (f === "gpt" && index <= 1) return "#3b82f6";
-  if (f === "gemini" && index <= 3) return "#f59e0b";
-  return MODEL_COLORS[index % MODEL_COLORS.length]!;
-}
-
 function asRecord(input: JsonValue | undefined): Record<string, JsonValue> {
   if (input && typeof input === "object" && !Array.isArray(input)) {
     return input as Record<string, JsonValue>;
@@ -1487,7 +1480,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     },
     level: parseServerBalanceLevel(parsed.level),
     subscription: null,
-    models: Array.isArray(parsed.models) ? parsed.models : [],
+    models: Array.isArray(parsed.models)
+      ? parsed.models.map((m, idx) => ({
+          ...m,
+          color: colorForModel(String(m?.family || ""), idx, String(m?.id || "")),
+        }))
+      : [],
     summaryEtag:
       typeof parsed.summaryEtag === "string" && parsed.summaryEtag.trim()
         ? parsed.summaryEtag.trim()
@@ -2217,14 +2215,18 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
           const data = (await res.json()) as ServerOverviewResponse;
           if (workerDeactivated || accessToken !== tokenAtStart) return buildSummary();
           const models: ModelShare[] = Array.isArray(data.models)
-            ? data.models.map((m, idx) => ({
-                id: String(m.id || ""),
-                name: String(m.name || m.id || ""),
-                family: String(m.family || ""),
-                spentYuan: Number(m.spentYuan) || 0,
-                sharePct: Math.max(0, Math.min(100, Math.round(Number(m.sharePct) || 0))),
-                color: colorForModel(String(m.family || ""), idx),
-              }))
+            ? data.models.map((m, idx) => {
+                const id = String(m.id || "");
+                const family = String(m.family || "");
+                return {
+                  id,
+                  name: String(m.name || id || ""),
+                  family,
+                  spentYuan: Number(m.spentYuan) || 0,
+                  sharePct: Math.max(0, Math.min(100, Math.round(Number(m.sharePct) || 0))),
+                  color: colorForModel(family, idx, id),
+                };
+              })
             : [];
 
           const nextConfig = normalizeRemoteConfig(data.config, apiOrigin);
