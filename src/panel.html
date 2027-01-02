@@ -258,30 +258,6 @@
     .ico-btn:hover { background: var(--hover); color: var(--fg); }
     .ico-btn.spinning { color: var(--green-hi); }
     .ico-btn.spinning svg { animation: spin 0.75s linear infinite; }
-    .fb-top-pill {
-      height: 24px;
-      padding: 0 7px;
-      margin-right: 2px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      background: var(--surface-subtle);
-      color: var(--fg);
-      font-family: inherit;
-      font-size: 11px;
-      font-weight: 500;
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-    }
-    .fb-top-pill svg { color: var(--green-hi); flex-shrink: 0; }
-    html.light .fb-top-pill svg { color: #059669; }
-    .fb-top-pill:hover {
-      background: rgba(16, 185, 129, 0.12);
-      border-color: rgba(52, 211, 153, 0.42);
-    }
 
     /* One-time Update Intro Banner for Feedback Feature */
     .fb-intro-bar {
@@ -1085,9 +1061,87 @@
     .inv-head {
       display: flex;
       align-items: center;
+      justify-content: space-between;
       gap: 6px;
       margin-bottom: 6px;
     }
+    .inv-head-main {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .inv-collapse-btn {
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .inv-collapse-btn:hover { background: var(--hover); color: var(--fg); }
+    .invite-slot.is-collapsed .invite-card { display: none; }
+    .invite-mini {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      height: 34px;
+      padding: 0 8px 0 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(52, 211, 153, 0.24);
+      background:
+        radial-gradient(ellipse 80% 90% at 95% 0%, rgba(16, 185, 129, 0.14), transparent 65%),
+        var(--surface-subtle);
+      color: var(--fg);
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+    .invite-mini:hover {
+      border-color: rgba(52, 211, 153, 0.40);
+      background:
+        radial-gradient(ellipse 80% 90% at 95% 0%, rgba(16, 185, 129, 0.20), transparent 65%),
+        var(--hover);
+    }
+    .invite-slot.is-collapsed .invite-mini { display: flex; }
+    .inv-mini-text {
+      flex: 1;
+      min-width: 0;
+      font-size: 11.5px;
+      font-weight: 550;
+      color: var(--fg);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .inv-mini-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .inv-mini-ico {
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .inv-mini-ico:hover { background: var(--hover); color: var(--fg); }
     .inv-title {
       font-size: 12.5px;
       font-weight: 700;
@@ -2245,13 +2299,12 @@
         </div>
       </div>
       <div class="icon-actions">
-        <button id="btn-feedback" class="fb-top-pill" type="button" title="问题反馈与一键自诊" aria-label="问题反馈">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <button id="btn-feedback" class="ico-btn" type="button" title="问题反馈" aria-label="问题反馈">
+          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
             <path d="M12 8v3" />
             <path d="M12 14h.01" />
           </svg>
-          <span>反馈</span>
         </button>
         <button id="btn-mask" class="ico-btn" type="button" title="隐藏 / 显示金额" aria-label="隐藏或显示金额">
           <svg id="eye-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -2419,13 +2472,20 @@
       <section id="invite-slot" class="invite-slot">
         <div class="invite-card">
           <div class="inv-head">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="8" width="18" height="4" rx="1" />
-              <path d="M12 8v13" />
-              <path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7" />
-              <path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5" />
-            </svg>
-            <span id="inv-title" class="inv-title">好友充值 返平台红包</span>
+            <span class="inv-head-main">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="8" width="18" height="4" rx="1" />
+                <path d="M12 8v13" />
+                <path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7" />
+                <path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5" />
+              </svg>
+              <span id="inv-title" class="inv-title">好友充值 返平台红包</span>
+            </span>
+            <button id="btn-invite-collapse" class="inv-collapse-btn" type="button" title="收起" aria-label="收起邀请卡片">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
           </div>
           <p id="inv-desc" class="inv-desc"></p>
           <ul id="inv-perks" class="inv-perks"></ul>
@@ -2436,6 +2496,22 @@
             </svg>
             <span id="inv-link-label">复制邀请链接</span>
           </button>
+        </div>
+        <div id="invite-mini-bar" class="invite-mini" role="button" tabindex="0" aria-expanded="false" aria-label="展开邀请好友返红包卡片">
+          <span class="inv-mini-text">🎁 邀请好友充值，返平台红包</span>
+          <span class="inv-mini-actions">
+            <button id="btn-invite-mini-copy" class="inv-mini-ico" type="button" title="复制邀请链接" aria-label="复制邀请链接">
+              <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect width="14" height="14" x="8" y="8" rx="2" />
+                <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+              </svg>
+            </button>
+            <button id="btn-invite-expand" class="inv-mini-ico" type="button" title="展开" aria-label="展开邀请卡片">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m18 15-6-6-6 6" />
+              </svg>
+            </button>
+          </span>
         </div>
       </section>
 
@@ -3492,6 +3568,7 @@
         $("inv-desc").textContent = cfg.invite.desc;
         $("inv-link-label").textContent = cfg.invite.copyLinkLabel;
         $("inv-perks").innerHTML = cfg.invite.perks.map((p) => "<li>" + escapeHtml(p) + "</li>").join("");
+        renderReferralCollapseState();
       }
       renderFeedbackIntroBanner();
     }
@@ -3537,15 +3614,17 @@
       render(next);
       if (next.lastError) showToast(next.lastError);
     });
-    $("btn-copy-link").addEventListener("click", () => {
+    function copyInviteLinkSafe() {
       if (!current) return;
       const checkedInvite = resolveSafeExternalUrl(current.config.invite.inviteUrl, current.apiOrigin);
       if (!checkedInvite.ok) {
         showToast(checkedInvite.reason === "invalid" ? "邀请链接无效" : "已拦截非官网邀请链接");
         return;
       }
-      copyText(checkedInvite.href, "邀请链接");
-    });
+      void copyText(checkedInvite.href, "邀请链接");
+    }
+
+    $("btn-copy-link").addEventListener("click", copyInviteLinkSafe);
 
     $("btn-upd-now").addEventListener("click", async () => {
       if (!window.orca || applyingUpdateLocal) return;
@@ -3842,11 +3921,15 @@
     let feedbackSessionExpandTier = "today";
     let feedbackSessionMenuOpen = false;
 
-    const FEEDBACK_INTRO_DISMISSED_KEY = "tm_wallet_feedback_intro_v1_dismissed";
+    const FEEDBACK_INTRO_DISMISSED_KEY = "tm_wallet_feedback_intro_v2_dismissed";
+    const REFERRAL_COLLAPSED_KEY = "tm_wallet_referral_collapsed_v1";
 
     function createFeedbackIntroController(deps) {
       const ls = deps && deps.localStorage ? deps.localStorage : null;
-      const orcaStorage = deps && deps.orcaStorage ? deps.orcaStorage : null;
+      const getOrcaStorage = () => {
+        if (deps && "orcaStorage" in deps) return deps.orcaStorage || null;
+        return typeof window !== "undefined" && window.orca ? window.orca.storage : null;
+      };
       const onChange = deps && typeof deps.onChange === "function" ? deps.onChange : null;
 
       let dismissed = false;
@@ -3868,6 +3951,7 @@
         } catch {
           // ignore localStorage write errors
         }
+        const orcaStorage = getOrcaStorage();
         if (orcaStorage && typeof orcaStorage.set === "function") {
           try {
             void Promise.resolve(orcaStorage.set(FEEDBACK_INTRO_DISMISSED_KEY, true)).catch(() => {});
@@ -3882,6 +3966,7 @@
           return !dismissed;
         },
         async hydrate() {
+          const orcaStorage = getOrcaStorage();
           if (orcaStorage && typeof orcaStorage.get === "function") {
             try {
               const saved = await orcaStorage.get(FEEDBACK_INTRO_DISMISSED_KEY);
@@ -3920,6 +4005,96 @@
       };
     }
 
+    function createReferralCollapseController(deps) {
+      const ls = deps && deps.localStorage ? deps.localStorage : null;
+      const getOrcaStorage = () => {
+        if (deps && "orcaStorage" in deps) return deps.orcaStorage || null;
+        return typeof window !== "undefined" && window.orca ? window.orca.storage : null;
+      };
+      const onChange = deps && typeof deps.onChange === "function" ? deps.onChange : null;
+
+      let collapsed = false;
+      let hasLocalPref = false;
+      try {
+        const raw = ls ? ls.getItem(REFERRAL_COLLAPSED_KEY) : null;
+        if (raw === "1") {
+          collapsed = true;
+          hasLocalPref = true;
+        } else if (raw === "0") {
+          collapsed = false;
+          hasLocalPref = true;
+        }
+      } catch {
+        // ignore storage access errors
+      }
+
+      const notify = () => {
+        if (onChange) onChange(collapsed);
+      };
+
+      const persistBoth = (nextVal) => {
+        try {
+          if (ls) ls.setItem(REFERRAL_COLLAPSED_KEY, nextVal ? "1" : "0");
+        } catch {
+          // ignore localStorage write errors
+        }
+        const orcaStorage = getOrcaStorage();
+        if (orcaStorage && typeof orcaStorage.set === "function") {
+          try {
+            void Promise.resolve(orcaStorage.set(REFERRAL_COLLAPSED_KEY, nextVal)).catch(() => {});
+          } catch {
+            // ignore orca.storage write errors
+          }
+        }
+      };
+
+      return {
+        isCollapsed() {
+          return collapsed;
+        },
+        async hydrate() {
+          const orcaStorage = getOrcaStorage();
+          if (orcaStorage && typeof orcaStorage.get === "function") {
+            try {
+              const saved = await orcaStorage.get(REFERRAL_COLLAPSED_KEY);
+              if (saved === true || saved === "1") {
+                collapsed = true;
+                try {
+                  if (ls) ls.setItem(REFERRAL_COLLAPSED_KEY, "1");
+                } catch {}
+                notify();
+                return true;
+              }
+              if (saved === false || saved === "0") {
+                collapsed = false;
+                try {
+                  if (ls) ls.setItem(REFERRAL_COLLAPSED_KEY, "0");
+                } catch {}
+                notify();
+                return false;
+              }
+              if (hasLocalPref) {
+                void Promise.resolve(orcaStorage.set(REFERRAL_COLLAPSED_KEY, collapsed)).catch(() => {});
+              }
+            } catch {
+              // ignore hydrate errors
+            }
+          }
+          notify();
+          return collapsed;
+        },
+        setCollapsed(nextVal) {
+          collapsed = Boolean(nextVal);
+          hasLocalPref = true;
+          persistBoth(collapsed);
+          notify();
+        },
+        toggle() {
+          this.setCollapsed(!collapsed);
+        },
+      };
+    }
+
     function renderFeedbackIntroBanner() {
       const bar = $("feedback-intro-bar");
       if (!bar) return;
@@ -3927,10 +4102,24 @@
       bar.classList.toggle("show", signedIn && !feedbackOpen && feedbackIntro.isVisible());
     }
 
+    function renderReferralCollapseState() {
+      const slot = $("invite-slot");
+      if (!slot) return;
+      const collapsed = referralCollapse.isCollapsed();
+      slot.classList.toggle("is-collapsed", collapsed);
+      const mini = $("invite-mini-bar");
+      if (mini) mini.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      requestAnimationFrame(updateScrollFade);
+    }
+
     const feedbackIntro = createFeedbackIntroController({
       localStorage: typeof window !== "undefined" ? window.localStorage : null,
-      orcaStorage: typeof window !== "undefined" && window.orca ? window.orca.storage : null,
       onChange: renderFeedbackIntroBanner,
+    });
+
+    const referralCollapse = createReferralCollapseController({
+      localStorage: typeof window !== "undefined" ? window.localStorage : null,
+      onChange: renderReferralCollapseState,
     });
 
     const FB_CAT_LABELS = {
@@ -4707,16 +4896,37 @@
     }
 
     $("btn-feedback").addEventListener("click", () => {
-      void feedbackIntro.go(() => openFeedbackDrawer());
+      void openFeedbackDrawer();
     });
     $("btn-wallet-feedback-foot").addEventListener("click", () => {
-      void feedbackIntro.go(() => openFeedbackDrawer());
+      void openFeedbackDrawer();
     });
     $("btn-fb-intro-go").addEventListener("click", () => {
       void feedbackIntro.go(() => openFeedbackDrawer());
     });
     $("btn-fb-intro-dismiss").addEventListener("click", () => {
       feedbackIntro.dismiss();
+    });
+    $("btn-invite-collapse").addEventListener("click", (e) => {
+      e.stopPropagation();
+      referralCollapse.setCollapsed(true);
+    });
+    $("btn-invite-mini-copy").addEventListener("click", (e) => {
+      e.stopPropagation();
+      copyInviteLinkSafe();
+    });
+    $("btn-invite-expand").addEventListener("click", (e) => {
+      e.stopPropagation();
+      referralCollapse.setCollapsed(false);
+    });
+    $("invite-mini-bar").addEventListener("click", () => {
+      referralCollapse.setCollapsed(false);
+    });
+    $("invite-mini-bar").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        referralCollapse.setCollapsed(false);
+      }
     });
     $("btn-auth-feedback").addEventListener("click", () => {
       void openFeedbackDrawer();
@@ -4935,6 +5145,7 @@
     (async () => {
       if (!window.orca) return;
       void feedbackIntro.hydrate();
+      void referralCollapse.hydrate();
       window.orca.plugin.on("wallet:update", render);
       render(
         await window.orca.plugin.request(

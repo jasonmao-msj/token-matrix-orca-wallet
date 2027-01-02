@@ -5264,11 +5264,14 @@ test("v1.5.0 silent self-update compatibility guard: real v1.5.0 bundle passes v
   // 4) Check panel.html minimal 3-block feedback drawer markers & exact payload parity
   const panelHtml = fs.readFileSync(path.join(rootDir, "src", "panel.html"), "utf8");
   for (const marker of [
-    'id="btn-feedback"',
+    'id="btn-feedback" class="ico-btn"',
     'id="btn-wallet-feedback-foot"',
     'id="feedback-intro-bar"',
     'id="btn-fb-intro-go"',
     'id="btn-fb-intro-dismiss"',
+    'id="btn-invite-collapse"',
+    'id="invite-mini-bar"',
+    'id="btn-invite-mini-copy"',
     'id="btn-auth-feedback"',
     'id="feedback-view"',
     'id="fb-diag-box"',
@@ -5505,23 +5508,27 @@ test("session selector progressive 3-tier disclosure (today / 7d / all), empty-t
   assert.equal(pCappedAll.expandAction, null);
 });
 
-test("one-time feedback intro banner: visible on first open, persists dismiss across reload, and '去看看' opens feedback & dismisses", async () => {
+test("one-time feedback intro banner, icon-only top button, and collapsible invite card persistence", async () => {
   const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const panelHtml = fs.readFileSync(path.join(rootDir, "src", "panel.html"), "utf8");
 
-  // 1) Concise product copy & permanent visible entries present
+  // 1) Concise product copy, icon-only top feedback button, and collapsible invite mini bar
+  assert.ok(panelHtml.includes('id="btn-feedback" class="ico-btn"'), "top feedback button must stay icon-only");
+  assert.equal(panelHtml.includes("fb-top-pill"), false, "top feedback button must not use text pill");
   assert.ok(panelHtml.includes("遇到问题？新增一键自诊与反馈"));
   assert.ok(panelHtml.includes("自动检测配置与网络异常，关联当前会话直达排查。"));
   assert.ok(panelHtml.includes("去看看"));
   assert.ok(panelHtml.includes("不再提示"));
-  assert.ok(panelHtml.includes("tm_wallet_feedback_intro_v1_dismissed"));
+  assert.ok(panelHtml.includes("tm_wallet_feedback_intro_v2_dismissed"));
+  assert.ok(panelHtml.includes("tm_wallet_referral_collapsed_v1"));
+  assert.ok(panelHtml.includes("🎁 邀请好友充值，返平台红包"));
   assert.ok(panelHtml.includes("问题反馈"));
 
-  // 2) Extract real `createFeedbackIntroController` from panel.html and test full lifecycle
+  // 2) Extract real `createFeedbackIntroController` & `createReferralCollapseController` from panel.html
   const scriptContent = /<script\b[^>]*>([\s\S]*?)<\/script>/i.exec(panelHtml)?.[1] ?? "";
   const startIdx = scriptContent.indexOf("const FEEDBACK_INTRO_DISMISSED_KEY =");
   const endIdx = scriptContent.indexOf("function renderFeedbackIntroBanner(");
-  assert.ok(startIdx >= 0 && endIdx > startIdx, "expected feedback intro controller in src/panel.html");
+  assert.ok(startIdx >= 0 && endIdx > startIdx, "expected intro & referral controllers in src/panel.html");
   const snippet = scriptContent.slice(startIdx, endIdx);
 
   type IntroController = {
@@ -5530,17 +5537,35 @@ test("one-time feedback intro banner: visible on first open, persists dismiss ac
     dismiss: () => void;
     go: (openFn: () => void) => void;
   };
-  const { FEEDBACK_INTRO_DISMISSED_KEY, createFeedbackIntroController } = new Function(
-    `${snippet}\nreturn { FEEDBACK_INTRO_DISMISSED_KEY, createFeedbackIntroController };`,
+  type ReferralController = {
+    isCollapsed: () => boolean;
+    hydrate: () => Promise<boolean>;
+    setCollapsed: (next: boolean) => void;
+    toggle: () => void;
+  };
+  const {
+    FEEDBACK_INTRO_DISMISSED_KEY,
+    REFERRAL_COLLAPSED_KEY,
+    createFeedbackIntroController,
+    createReferralCollapseController,
+  } = new Function(
+    `${snippet}\nreturn { FEEDBACK_INTRO_DISMISSED_KEY, REFERRAL_COLLAPSED_KEY, createFeedbackIntroController, createReferralCollapseController };`,
   )() as {
     FEEDBACK_INTRO_DISMISSED_KEY: string;
+    REFERRAL_COLLAPSED_KEY: string;
     createFeedbackIntroController: (deps: {
       localStorage?: { getItem(k: string): string | null; setItem(k: string, v: string): void };
       orcaStorage?: { get(k: string): Promise<unknown>; set(k: string, v: unknown): Promise<void> };
       onChange?: (visible: boolean) => void;
     }) => IntroController;
+    createReferralCollapseController: (deps: {
+      localStorage?: { getItem(k: string): string | null; setItem(k: string, v: string): void };
+      orcaStorage?: { get(k: string): Promise<unknown>; set(k: string, v: unknown): Promise<void> };
+      onChange?: (collapsed: boolean) => void;
+    }) => ReferralController;
   };
-  assert.equal(FEEDBACK_INTRO_DISMISSED_KEY, "tm_wallet_feedback_intro_v1_dismissed");
+  assert.equal(FEEDBACK_INTRO_DISMISSED_KEY, "tm_wallet_feedback_intro_v2_dismissed");
+  assert.equal(REFERRAL_COLLAPSED_KEY, "tm_wallet_referral_collapsed_v1");
 
   const makeMockStores = () => {
     const lsMap = new Map<string, string>();
@@ -5626,4 +5651,54 @@ test("one-time feedback intro banner: visible on first open, persists dismiss ac
   });
   assert.equal(ctrlB2.isVisible(), false);
   assert.equal(await ctrlB2.hydrate(), false);
+
+  // Case C: Invite card collapse/expand persistence across Orca restart
+  const storesC = makeMockStores();
+  const collapseEvents: boolean[] = [];
+  const refCtrl1 = createReferralCollapseController({
+    localStorage: storesC.localStorage,
+    orcaStorage: storesC.orcaStorage,
+    onChange: (c) => collapseEvents.push(c),
+  });
+  assert.equal(refCtrl1.isCollapsed(), false, "invite card starts expanded by default");
+  assert.equal(await refCtrl1.hydrate(), false);
+
+  refCtrl1.setCollapsed(true);
+  assert.equal(refCtrl1.isCollapsed(), true);
+  assert.equal(storesC.lsMap.get(REFERRAL_COLLAPSED_KEY), "1");
+  assert.equal(storesC.orcaMap.get(REFERRAL_COLLAPSED_KEY), true);
+  assert.equal(collapseEvents.at(-1), true);
+
+  // Restart with wiped localStorage -> hydrates collapsed state from orca.storage
+  const freshRefLs = new Map<string, string>();
+  const refCtrl2 = createReferralCollapseController({
+    localStorage: {
+      getItem: (k) => freshRefLs.get(k) ?? null,
+      setItem: (k, v) => {
+        freshRefLs.set(k, v);
+      },
+    },
+    orcaStorage: storesC.orcaStorage,
+  });
+  assert.equal(await refCtrl2.hydrate(), true, "collapsed invite preference persists across restart");
+  assert.equal(refCtrl2.isCollapsed(), true);
+  assert.equal(freshRefLs.get(REFERRAL_COLLAPSED_KEY), "1");
+
+  // Re-expanding updates both stores and stays expanded on next reload
+  refCtrl2.setCollapsed(false);
+  assert.equal(refCtrl2.isCollapsed(), false);
+  assert.equal(freshRefLs.get(REFERRAL_COLLAPSED_KEY), "0");
+  assert.equal(storesC.orcaMap.get(REFERRAL_COLLAPSED_KEY), false);
+
+  const refCtrl3 = createReferralCollapseController({
+    localStorage: {
+      getItem: (k) => freshRefLs.get(k) ?? null,
+      setItem: (k, v) => {
+        freshRefLs.set(k, v);
+      },
+    },
+    orcaStorage: storesC.orcaStorage,
+  });
+  assert.equal(await refCtrl3.hydrate(), false);
+  assert.equal(refCtrl3.isCollapsed(), false);
 });
