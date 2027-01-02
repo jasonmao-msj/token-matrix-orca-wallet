@@ -6,6 +6,7 @@ declare const Buffer: {
   from(data: string, encoding?: "utf8" | "base64" | "base64url" | "hex"): NodeBuffer;
   from(data: Uint8Array | ArrayBuffer | readonly number[]): NodeBuffer;
   concat(list: readonly Uint8Array[], totalLength?: number): NodeBuffer;
+  byteLength(data: string | Uint8Array, encoding?: "utf8" | "base64" | "hex"): number;
   isBuffer(value: unknown): value is NodeBuffer;
 };
 
@@ -224,12 +225,16 @@ declare module "node:os" {
   export function homedir(): string;
   export function platform(): string;
   export function arch(): string;
+  export function release(): string;
   export function tmpdir(): string;
+  export function userInfo(): { username: string; homedir?: string };
   const osDefault: {
     homedir: typeof homedir;
     platform: typeof platform;
     arch: typeof arch;
+    release: typeof release;
     tmpdir: typeof tmpdir;
+    userInfo: typeof userInfo;
   };
   export default osDefault;
 }
@@ -262,7 +267,7 @@ declare module "node:child_process" {
   export function execFile(
     file: string,
     args: readonly string[],
-    options: { timeout?: number; windowsHide?: boolean },
+    options: { timeout?: number; windowsHide?: boolean; maxBuffer?: number },
     callback: (error: Error | null, stdout: string, stderr: string) => void,
   ): void;
   export function spawn(
@@ -279,6 +284,35 @@ declare module "node:child_process" {
     spawn: typeof spawn;
   };
   export default cpDefault;
+}
+
+declare module "node:tls" {
+  export interface PeerCertificate {
+    subject?: { CN?: string; O?: string };
+    issuer?: { CN?: string; O?: string };
+    valid_to?: string;
+  }
+  export interface TLSSocket {
+    authorized: boolean;
+    authorizationError?: Error | string | null;
+    getPeerCertificate(detailed?: boolean): PeerCertificate;
+    setTimeout(timeout: number, callback?: () => void): TLSSocket;
+    once(event: "secureConnect" | "timeout" | "close", listener: () => void): TLSSocket;
+    once(event: "error", listener: (err: Error & { code?: string }) => void): TLSSocket;
+    destroy(): void;
+  }
+  export interface ConnectionOptions {
+    host: string;
+    port: number;
+    servername?: string;
+    rejectUnauthorized?: boolean;
+    timeout?: number;
+  }
+  export function connect(options: ConnectionOptions): TLSSocket;
+  const tlsDefault: {
+    connect: typeof connect;
+  };
+  export default tlsDefault;
 }
 
 declare module "node:url" {

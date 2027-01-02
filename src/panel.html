@@ -1257,6 +1257,572 @@
       display: none;
     }
     .auth-error.show { display: block; }
+    .auth-feedback-foot {
+      position: relative;
+      z-index: 1;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      text-align: center;
+      flex-shrink: 0;
+    }
+    .auth-feedback-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 11.5px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: color 0.14s ease, background 0.14s ease;
+    }
+    .auth-feedback-btn:hover { color: var(--fg); background: var(--hover); }
+
+    /* One-Click Feedback Drawer View */
+    .fb-view {
+      display: none;
+      flex: 1;
+      min-height: 0;
+      flex-direction: column;
+      background: var(--bg);
+    }
+    .fb-view.show { display: flex; }
+    .fb-head {
+      padding: 10px 12px 9px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .fb-head-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .fb-back {
+      height: 24px;
+      padding: 0 7px 0 4px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      cursor: pointer;
+      transition: background 0.14s ease, color 0.14s ease;
+    }
+    .fb-back:hover { background: var(--hover); color: var(--fg); }
+    .fb-title {
+      font-size: 12.5px;
+      font-weight: 650;
+      color: var(--fg);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .fb-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 11px 14px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+    }
+    .fb-body::-webkit-scrollbar { width: 4px; }
+    .fb-body::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.14);
+      border-radius: 999px;
+    }
+    .fb-loading {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .fb-loading.show { display: flex; }
+    .fb-diag-list {
+      display: none;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .fb-diag-list.show { display: flex; }
+    .fb-diag-card {
+      padding: 9px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(245, 158, 11, 0.34);
+      background: rgba(245, 158, 11, 0.08);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .fb-diag-card.is-error {
+      border-color: rgba(239, 68, 68, 0.34);
+      background: rgba(239, 68, 68, 0.08);
+    }
+    .fb-diag-card.is-info {
+      border-color: rgba(52, 211, 153, 0.30);
+      background: rgba(16, 185, 129, 0.08);
+    }
+    .fb-diag-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .fb-diag-tag {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--warn);
+    }
+    .fb-diag-card.is-error .fb-diag-tag { color: var(--danger); }
+    .fb-diag-card.is-info .fb-diag-tag { color: var(--green-hi); }
+    html.light .fb-diag-card .fb-diag-tag { color: #b45309; }
+    html.light .fb-diag-card.is-error .fb-diag-tag { color: #dc2626; }
+    html.light .fb-diag-card.is-info .fb-diag-tag { color: #047857; }
+    .fb-diag-title {
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--fg);
+      line-height: 1.35;
+    }
+    .fb-diag-detail {
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .fb-diag-action {
+      align-self: flex-start;
+      margin-top: 3px;
+      height: 24px;
+      padding: 0 9px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--fg);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+    .fb-diag-action:hover {
+      background: var(--hover);
+      border-color: rgba(52, 211, 153, 0.45);
+    }
+    .fb-ref-banner {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 9px;
+      border-radius: 6px;
+      border: 1px solid rgba(52, 211, 153, 0.28);
+      background: rgba(16, 185, 129, 0.08);
+      font-size: 11px;
+      color: var(--fg);
+    }
+    .fb-ref-banner.show { display: flex; }
+    .fb-ref-code {
+      font-family: var(--font-mono);
+      font-weight: 650;
+      color: var(--green-hi);
+    }
+    html.light .fb-ref-code { color: #047857; }
+    .fb-sec-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .fb-chips {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 5px;
+    }
+    .fb-chip {
+      height: 28px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+    .fb-chip:hover { background: var(--hover); color: var(--fg); }
+    .fb-chip.active {
+      color: var(--green-hi);
+      border-color: rgba(52, 211, 153, 0.48);
+      background: rgba(16, 185, 129, 0.12);
+      font-weight: 600;
+    }
+    html.light .fb-chip.active {
+      color: #047857;
+      border-color: rgba(5, 150, 105, 0.42);
+      background: rgba(7, 193, 96, 0.12);
+    }
+    .fb-textarea {
+      width: 100%;
+      min-height: 56px;
+      max-height: 120px;
+      resize: vertical;
+      padding: 7px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--fg);
+      font-family: inherit;
+      font-size: 12px;
+      line-height: 1.45;
+      outline: none;
+      transition: border-color 0.14s ease;
+    }
+    .fb-textarea:focus { border-color: rgba(52, 211, 153, 0.5); }
+    .fb-textarea::placeholder { color: var(--muted); opacity: 0.78; }
+    .fb-att-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .fb-att-add {
+      height: 25px;
+      padding: 0 9px;
+      border-radius: 5px;
+      border: 1px dashed var(--border);
+      background: transparent;
+      color: var(--fg);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .fb-att-add:hover:not(:disabled) {
+      background: var(--hover);
+      border-color: rgba(52, 211, 153, 0.45);
+    }
+    .fb-att-add:disabled { opacity: 0.5; cursor: default; }
+    .fb-att-tip { font-size: 10.5px; color: var(--muted); }
+    .fb-att-list {
+      display: none;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .fb-att-list.show { display: grid; }
+    .fb-att-item {
+      position: relative;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .fb-att-thumb {
+      width: 100%;
+      height: 46px;
+      object-fit: cover;
+      display: block;
+      background: rgba(0, 0, 0, 0.2);
+    }
+    .fb-att-meta {
+      padding: 2px 5px;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .fb-att-del {
+      position: absolute;
+      top: 2px;
+      right: 2px;
+      width: 16px;
+      height: 16px;
+      border: none;
+      border-radius: 999px;
+      background: rgba(0, 0, 0, 0.7);
+      color: #ffffff;
+      font-size: 11px;
+      line-height: 1;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+    }
+    .fb-toggles {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .fb-toggle {
+      width: 100%;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--fg);
+      font-family: inherit;
+      text-align: left;
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .fb-toggle:hover { background: var(--hover); }
+    .fb-toggle-box {
+      width: 14px;
+      height: 14px;
+      margin-top: 1px;
+      border-radius: 3.5px;
+      border: 1px solid var(--border);
+      background: transparent;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: transparent;
+      font-size: 10px;
+      font-weight: 700;
+      transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+    .fb-toggle[aria-checked="true"] .fb-toggle-box {
+      background: var(--green);
+      border-color: var(--green);
+      color: var(--green-fg);
+    }
+    .fb-toggle-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+    .fb-toggle-title { font-size: 11.5px; font-weight: 550; color: var(--fg); }
+    .fb-toggle-sub { font-size: 10.5px; color: var(--muted); line-height: 1.35; }
+    .fb-details {
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      overflow: hidden;
+    }
+    .fb-details > summary {
+      list-style: none;
+      padding: 7px 9px;
+      font-size: 11.5px;
+      font-weight: 550;
+      color: var(--fg);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      user-select: none;
+    }
+    .fb-details > summary::-webkit-details-marker { display: none; }
+    .fb-details > summary:hover { background: var(--hover); }
+    .fb-preview-pre {
+      margin: 0;
+      padding: 8px 9px;
+      border-top: 1px solid var(--border);
+      max-height: 190px;
+      overflow: auto;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      line-height: 1.45;
+      color: var(--muted);
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    .fb-error {
+      display: none;
+      padding: 7px 9px;
+      border-radius: 6px;
+      border: 1px solid rgba(239, 68, 68, 0.34);
+      background: rgba(239, 68, 68, 0.08);
+      color: var(--danger);
+      font-size: 11px;
+      line-height: 1.4;
+    }
+    .fb-error.show { display: block; }
+    .fb-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .fb-submit-btn {
+      width: 100%;
+      height: 34px;
+      border-radius: 7px;
+      border: none;
+      background: var(--green);
+      color: var(--green-fg);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: filter 0.14s ease, opacity 0.14s ease;
+    }
+    .fb-submit-btn:hover:not(:disabled) { filter: brightness(1.07); }
+    .fb-submit-btn:disabled { opacity: 0.55; cursor: default; }
+    .fb-secondary-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    .fb-sec-btn {
+      height: 29px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--fg);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .fb-sec-btn:hover:not(:disabled) {
+      background: var(--hover);
+      border-color: rgba(52, 211, 153, 0.4);
+    }
+    .fb-sec-btn.is-highlight {
+      border-color: rgba(52, 211, 153, 0.48);
+      background: rgba(16, 185, 129, 0.12);
+      color: var(--green-hi);
+      font-weight: 600;
+    }
+    html.light .fb-sec-btn.is-highlight { color: #047857; }
+    .fb-success {
+      display: none;
+      flex-direction: column;
+      gap: 9px;
+      padding: 13px 12px;
+      border-radius: 9px;
+      border: 1px solid rgba(52, 211, 153, 0.34);
+      background: rgba(16, 185, 129, 0.08);
+    }
+    .fb-success.show { display: flex; }
+    .fb-success-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .fb-ticket-ref {
+      font-family: var(--font-mono);
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--green-hi);
+      letter-spacing: 0.02em;
+    }
+    html.light .fb-ticket-ref { color: #047857; }
+    .fb-history-body {
+      border-top: 1px solid var(--border);
+      padding: 7px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .fb-hist-item {
+      padding: 7px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .fb-hist-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .fb-hist-ref {
+      border: none;
+      background: transparent;
+      padding: 0;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 650;
+      color: var(--fg);
+      cursor: pointer;
+    }
+    .fb-hist-ref:hover { color: var(--green-hi); }
+    .fb-hist-status {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .fb-hist-status.is-replied {
+      color: var(--green-hi);
+      border-color: rgba(52, 211, 153, 0.34);
+      background: rgba(16, 185, 129, 0.10);
+    }
+    .fb-hist-meta { font-size: 10.5px; color: var(--muted); }
+    .fb-hist-reply {
+      margin-top: 2px;
+      padding: 5px 7px;
+      border-radius: 5px;
+      background: rgba(16, 185, 129, 0.08);
+      border-left: 2px solid var(--green);
+      font-size: 11px;
+      color: var(--fg);
+      line-height: 1.45;
+    }
+    .fb-hist-empty {
+      font-size: 11px;
+      color: var(--muted);
+      text-align: center;
+      padding: 8px 0;
+    }
+    .fb-hidden { display: none !important; }
 
     .toast {
       position: fixed;
@@ -1328,6 +1894,13 @@
         </div>
       </div>
       <div class="icon-actions">
+        <button id="btn-feedback" class="ico-btn" type="button" title="一键反馈问题" aria-label="一键反馈问题">
+          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            <path d="M12 8v3" />
+            <path d="M12 14h.01" />
+          </svg>
+        </button>
         <button id="btn-mask" class="ico-btn" type="button" title="隐藏 / 显示金额" aria-label="隐藏或显示金额">
           <svg id="eye-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
@@ -1541,6 +2114,159 @@
         </div>
 
         <p id="auth-error" class="auth-error" role="alert"></p>
+      </div>
+      <div class="auth-feedback-foot">
+        <button id="btn-auth-feedback" class="auth-feedback-btn" type="button">
+          <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            <path d="M12 8v3" />
+            <path d="M12 14h.01" />
+          </svg>
+          <span>遇到登录或网络问题？一键诊断 / 导出反馈</span>
+        </button>
+      </div>
+    </section>
+
+    <section id="feedback-view" class="fb-view" aria-label="一键反馈与问题诊断">
+      <div class="fb-head">
+        <div class="fb-head-left">
+          <button id="btn-fb-back" class="fb-back" type="button" aria-label="返回钱包">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+            <span>返回</span>
+          </button>
+          <span class="fb-title">一键反馈与自诊</span>
+        </div>
+        <button id="btn-fb-recollect" class="ico-btn" type="button" title="重新采集体检" aria-label="重新采集体检">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" />
+            <path d="M21 3v5h-5" />
+          </svg>
+        </button>
+      </div>
+
+      <div id="fb-body" class="fb-body">
+        <div id="fb-loading" class="fb-loading" role="status">
+          <span class="wait-spinner" aria-hidden="true"></span>
+          <span>正在并行体检环境、多模态记录与网络状态…</span>
+        </div>
+
+        <div id="fb-diag-list" class="fb-diag-list" aria-label="快速自查发现"></div>
+
+        <div id="fb-success" class="fb-success" role="status">
+          <div class="fb-success-top">
+            <div>
+              <div class="fb-diag-tag" style="color:var(--green-hi)">反馈已提交 · 工单回执</div>
+              <div id="fb-ticket-ref" class="fb-ticket-ref">#FB-000000</div>
+            </div>
+            <button id="btn-fb-copy-ref" class="fb-sec-btn is-highlight" type="button">复制工单号</button>
+          </div>
+          <div id="fb-success-meta" class="fb-diag-detail"></div>
+          <div id="fb-success-diag" class="fb-diag-list"></div>
+          <div class="fb-secondary-row">
+            <button id="btn-fb-new" class="fb-sec-btn" type="button">继续反馈其他问题</button>
+            <button id="btn-fb-done" class="fb-sec-btn" type="button">返回钱包</button>
+          </div>
+        </div>
+
+        <div id="fb-form-wrap" style="display:flex;flex-direction:column;gap:10px;">
+          <div id="fb-ref-banner" class="fb-ref-banner"></div>
+
+          <div>
+            <div class="fb-sec-label">
+              <span>问题类型（已自动预选）</span>
+              <span id="fb-elapsed" style="font-family:var(--font-mono);font-size:10px;font-weight:400;"></span>
+            </div>
+            <div id="fb-chips" class="fb-chips" role="radiogroup" aria-label="问题分类">
+              <button class="fb-chip" type="button" data-cat="media">多模态生成</button>
+              <button class="fb-chip" type="button" data-cat="chat">模型对话报错</button>
+              <button class="fb-chip" type="button" data-cat="mcp">插件或 MCP</button>
+              <button class="fb-chip" type="button" data-cat="setup">安装与配置</button>
+              <button class="fb-chip" type="button" data-cat="billing">余额与订阅</button>
+              <button class="fb-chip" type="button" data-cat="network">网络与代理</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="fb-sec-label">
+              <span>补充说明（可选，不填可直接提交）</span>
+              <span id="fb-desc-count" style="font-family:var(--font-mono);font-size:10px;font-weight:400;">0/1000</span>
+            </div>
+            <textarea id="fb-desc" class="fb-textarea" maxlength="1000" rows="2" placeholder="可选：一句话说明报错或现象（也可直接 Ctrl/Cmd+V 粘贴截图）"></textarea>
+          </div>
+
+          <div>
+            <div class="fb-att-bar">
+              <button id="btn-fb-add-img" class="fb-att-add" type="button">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect width="18" height="18" x="3" y="3" rx="2" />
+                  <circle cx="9" cy="9" r="2" />
+                  <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+                </svg>
+                <span id="fb-att-btn-label">添加截图 (0/3)</span>
+              </button>
+              <span class="fb-att-tip">自动压至 ≤450KB WebP</span>
+              <input id="fb-file-input" class="fb-hidden" type="file" accept="image/png,image/jpeg,image/webp" multiple />
+            </div>
+            <div id="fb-att-list" class="fb-att-list"></div>
+          </div>
+
+          <div>
+            <div class="fb-sec-label"><span>透明附带数据（全程自动脱敏，不含密钥与提示词）</span></div>
+            <div class="fb-toggles">
+              <button id="fb-tog-env" class="fb-toggle" type="button" role="checkbox" aria-checked="true">
+                <span class="fb-toggle-box" aria-hidden="true">✓</span>
+                <span class="fb-toggle-copy">
+                  <span class="fb-toggle-title">环境与配置健康检查</span>
+                  <span class="fb-toggle-sub">系统、Orca/CLI 版本、安装日志尾行与 4 端配置结构检查</span>
+                </span>
+              </button>
+              <button id="fb-tog-media" class="fb-toggle" type="button" role="checkbox" aria-checked="true">
+                <span class="fb-toggle-box" aria-hidden="true">✓</span>
+                <span class="fb-toggle-copy">
+                  <span class="fb-toggle-title">多模态黑匣子与网络探针</span>
+                  <span class="fb-toggle-sub">任务短码、错误码、DNS/TLS/代理探测（不含提示词与密钥）</span>
+                </span>
+              </button>
+              <button id="fb-tog-orca" class="fb-toggle" type="button" role="checkbox" aria-checked="true">
+                <span class="fb-toggle-box" aria-hidden="true">✓</span>
+                <span class="fb-toggle-copy">
+                  <span class="fb-toggle-title">Orca 近期错误日志片段</span>
+                  <span class="fb-toggle-sub">近 10 分钟 error/warn 尾行与崩溃时间戳（已隐去用户名）</span>
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <details id="fb-preview-details" class="fb-details">
+            <summary>
+              <span id="fb-preview-summary">预览完整发送内容 (0 KB)</span>
+              <span style="font-size:10.5px;color:var(--muted)">所见即所发 ▾</span>
+            </summary>
+            <pre id="fb-preview-pre" class="fb-preview-pre"></pre>
+          </details>
+
+          <div id="fb-error" class="fb-error" role="alert"></div>
+
+          <div class="fb-actions">
+            <button id="btn-fb-submit" class="fb-submit-btn" type="button">一键提交反馈</button>
+            <div class="fb-secondary-row">
+              <button id="btn-fb-export" class="fb-sec-btn" type="button">导出脱敏诊断包 (.json)</button>
+              <button id="btn-fb-copy-summary" class="fb-sec-btn" type="button">复制诊断摘要</button>
+            </div>
+          </div>
+        </div>
+
+        <details id="fb-history-details" class="fb-details">
+          <summary>
+            <span>我的反馈记录与客服回复</span>
+            <span id="fb-history-badge" style="font-size:10.5px;color:var(--muted)">按需查看 ▾</span>
+          </summary>
+          <div id="fb-history-body" class="fb-history-body">
+            <div class="fb-hist-empty">展开后自动同步最近提交记录</div>
+          </div>
+        </details>
       </div>
     </section>
   </div>
@@ -2225,9 +2951,13 @@
         : "https://www.token-matrix.com/console/usage?tab=detail";
 
       const signedOut = s.authStatus !== "signed_in";
-      $("brand-bar").style.display = signedOut ? "none" : "flex";
-      $("wallet-view").classList.toggle("hidden", signedOut);
-      $("auth-view").classList.toggle("show", signedOut);
+      if (!feedbackOpen) {
+        $("brand-bar").style.display = signedOut ? "none" : "flex";
+        $("wallet-view").classList.toggle("hidden", signedOut);
+        $("auth-view").classList.toggle("show", signedOut);
+      } else {
+        syncFeedbackSubmitMode();
+      }
 
       if (signedOut) {
         setAccountMenuOpen(false);
@@ -2714,6 +3444,701 @@
       clearInterval(countdownRefreshTimer);
       if (window.orca) {
         void window.orca.plugin.request("wallet:panelHidden").catch(() => {});
+      }
+    });
+
+    let feedbackOpen = false;
+    let feedbackCollecting = false;
+    let feedbackSubmitting = false;
+    let feedbackOfflinePriority = false;
+    let feedbackDraft = null;
+    let feedbackCategory = "chat";
+    let feedbackToggles = { env: true, media: true, orca: true };
+    let feedbackAttachments = [];
+    let feedbackLastReceiptRef = "";
+
+    const FB_CAT_LABELS = {
+      media: "多模态生成",
+      chat: "模型对话报错",
+      mcp: "插件或 MCP",
+      setup: "安装与配置",
+      billing: "余额与订阅",
+      network: "网络与代理",
+      orca: "Orca 宿主",
+      other: "其他问题",
+    };
+
+    const FB_MAX_ATTACHMENTS = 3;
+    const FB_MAX_IMG_BYTES = 450 * 1024;
+    const FB_MAX_IMG_DIM = 1600;
+
+    function formatKb(bytes) {
+      if (!bytes || bytes <= 0) return "0 KB";
+      if (bytes < 1024) return bytes + " B";
+      return (bytes / 1024).toFixed(1) + " KB";
+    }
+
+    function clientRedactDesc(raw) {
+      let out = String(raw || "").trim();
+      if (!out) return "";
+      out = out.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^:@/\s"'<>]+):([^@/\s"'<>]+)@/g, "$1[REDACTED]@");
+      out = out.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]{6,}/gi, "$1 [REDACTED]");
+      out = out.replace(/\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_KEY]");
+      out = out.replace(/\btmo_[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_TOKEN]");
+      out = out.replace(/\btm_oa_[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_TOKEN]");
+      out = out.replace(/\bcak_[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_KEY]");
+      out = out.replace(/\/Users\/[^/\s"'`<>|]+/g, "~");
+      out = out.replace(/\/home\/[^/\s"'`<>|]+/g, "~");
+      out = out.replace(/[A-Za-z]:\\Users\\[^\\\s"'`<>|]+/gi, "~");
+      out = out.replace(/[A-Za-z]:\/Users\/[^/\s"'`<>|]+/gi, "~");
+      return out.slice(0, 1000);
+    }
+
+    function buildClientFeedbackPayload() {
+      if (!feedbackDraft || !feedbackDraft.fullBlackbox) return null;
+      const full = feedbackDraft.fullBlackbox;
+      const filteredBlackbox = {
+        collectedAt: full.collectedAt,
+        tmMediaEvents: feedbackToggles.media ? full.tmMediaEvents : [],
+        tmMediaSelfCheck: feedbackToggles.media ? full.tmMediaSelfCheck : null,
+        setupLogTail: feedbackToggles.env ? full.setupLogTail : [],
+        setupState: feedbackToggles.env ? full.setupState : null,
+        configHealth: feedbackToggles.env ? full.configHealth : null,
+        proxyEnv: feedbackToggles.media ? full.proxyEnv : null,
+        networkProbes: feedbackToggles.media ? full.networkProbes : [],
+        orcaStatus: feedbackToggles.env ? full.orcaStatus : null,
+        orcaMcpList: feedbackToggles.env ? full.orcaMcpList : null,
+        orcaPluginList: feedbackToggles.env ? full.orcaPluginList : null,
+        orcaWalletLogsTail: feedbackToggles.orca ? full.orcaWalletLogsTail : [],
+        orcaDaemonErrorsTail: feedbackToggles.orca ? full.orcaDaemonErrorsTail : [],
+        orcaMemorySummary: feedbackToggles.orca ? full.orcaMemorySummary : null,
+        crashpadLatestMtime: feedbackToggles.orca ? full.crashpadLatestMtime : null,
+      };
+      return {
+        category: feedbackCategory,
+        description: clientRedactDesc($("fb-desc").value),
+        clientMeta: feedbackDraft.clientMeta,
+        shortRefs: feedbackToggles.media ? (feedbackDraft.extractedShortRefs || []).slice(0, 10) : [],
+        localBlackbox: filteredBlackbox,
+        selfDiagnosis: feedbackDraft.selfDiagnosis || [],
+      };
+    }
+
+    function refreshFeedbackPreview() {
+      const payload = buildClientFeedbackPayload();
+      if (!payload) {
+        $("fb-preview-summary").textContent = "预览完整发送内容 (0 KB)";
+        $("fb-preview-pre").textContent = "";
+        return { payload: null, compactJson: "", bytes: 0 };
+      }
+      const compactJson = JSON.stringify(payload);
+      const bytes = new TextEncoder().encode(compactJson).byteLength;
+      $("fb-preview-summary").textContent = "预览完整发送内容 (" + formatKb(bytes) + ")";
+      if ($("fb-preview-details").open) {
+        $("fb-preview-pre").textContent = JSON.stringify(payload, null, 2);
+      }
+      return { payload, compactJson, bytes };
+    }
+
+    function setFeedbackError(msg) {
+      const el = $("fb-error");
+      el.textContent = msg || "";
+      el.classList.toggle("show", Boolean(msg));
+    }
+
+    function renderFeedbackCategoryChips() {
+      const chips = $("fb-chips").querySelectorAll(".fb-chip");
+      chips.forEach((btn) => {
+        btn.classList.toggle("active", btn.getAttribute("data-cat") === feedbackCategory);
+      });
+    }
+
+    function renderFeedbackToggles() {
+      $("fb-tog-env").setAttribute("aria-checked", feedbackToggles.env ? "true" : "false");
+      $("fb-tog-media").setAttribute("aria-checked", feedbackToggles.media ? "true" : "false");
+      $("fb-tog-orca").setAttribute("aria-checked", feedbackToggles.orca ? "true" : "false");
+    }
+
+    function renderFeedbackAttachments() {
+      const count = feedbackAttachments.length;
+      $("fb-att-btn-label").textContent = "添加截图 (" + count + "/" + FB_MAX_ATTACHMENTS + ")";
+      $("btn-fb-add-img").disabled = count >= FB_MAX_ATTACHMENTS || feedbackSubmitting;
+      const list = $("fb-att-list");
+      list.classList.toggle("show", count > 0);
+      if (count === 0) {
+        list.innerHTML = "";
+        return;
+      }
+      list.innerHTML = feedbackAttachments.map((att) => `
+        <div class="fb-att-item">
+          <img class="fb-att-thumb" src="${escapeHtml(att.previewUrl)}" alt="${escapeHtml(att.name)}" />
+          <div class="fb-att-meta">${escapeHtml(formatKb(att.sizeBytes))}</div>
+          <button class="fb-att-del" type="button" data-att-id="${escapeHtml(att.id)}" title="移除截图" aria-label="移除截图">×</button>
+        </div>
+      `).join("");
+    }
+
+    function renderDiagnosisCards(container, items) {
+      const list = Array.isArray(items) ? items : [];
+      container.classList.toggle("show", list.length > 0);
+      if (list.length === 0) {
+        container.innerHTML = "";
+        return;
+      }
+      const origin = (feedbackDraft && feedbackDraft.apiOrigin) || (current && current.apiOrigin) || "https://www.token-matrix.com";
+      container.innerHTML = list.map((item, idx) => {
+        const sev = item.severity === "error" ? "is-error" : item.severity === "info" ? "is-info" : "";
+        const tag = item.severity === "error" ? "快速自查发现 · 关键项" : "快速自查发现";
+        let actionHtml = "";
+        if (item.actionLabel && item.actionUrl) {
+          const rawUrl = String(item.actionUrl).startsWith("/")
+            ? origin.replace(/\/+$/, "") + item.actionUrl
+            : item.actionUrl;
+          actionHtml = `<button class="fb-diag-action" type="button" data-diag-url="${escapeHtml(rawUrl)}" data-diag-idx="${idx}">${escapeHtml(item.actionLabel)} ↗</button>`;
+        }
+        return `
+          <div class="fb-diag-card ${sev}">
+            <div class="fb-diag-head"><span class="fb-diag-tag">${tag}</span></div>
+            <div class="fb-diag-title">${escapeHtml(item.title)}</div>
+            <div class="fb-diag-detail">${escapeHtml(item.detail)}</div>
+            ${actionHtml}
+          </div>
+        `;
+      }).join("");
+    }
+
+    function syncFeedbackSubmitMode() {
+      const signedIn = Boolean(
+        (current && current.authStatus === "signed_in") || (feedbackDraft && feedbackDraft.signedIn),
+      );
+      const probes = (feedbackDraft && feedbackDraft.fullBlackbox && feedbackDraft.fullBlackbox.networkProbes) || [];
+      const allOffline = probes.length > 0 && probes.every((p) => !p.httpsOk);
+      const preferOffline = !signedIn || allOffline || feedbackOfflinePriority;
+      const submitBtn = $("btn-fb-submit");
+      submitBtn.classList.toggle("fb-hidden", !signedIn);
+      submitBtn.disabled = feedbackCollecting || feedbackSubmitting || !feedbackDraft;
+      submitBtn.textContent = feedbackSubmitting ? "正在提交诊断包…" : "一键提交反馈";
+      $("btn-fb-export").classList.toggle("is-highlight", preferOffline);
+      $("btn-fb-copy-summary").classList.toggle("is-highlight", preferOffline);
+    }
+
+    function applyFeedbackViewVisibility(open) {
+      feedbackOpen = Boolean(open);
+      $("feedback-view").classList.toggle("show", feedbackOpen);
+      if (feedbackOpen) {
+        setAccountMenuOpen(false);
+        $("brand-bar").style.display = "none";
+        $("wallet-view").classList.add("hidden");
+        $("auth-view").classList.remove("show");
+      } else if (current) {
+        render(current);
+      } else {
+        $("brand-bar").style.display = "flex";
+        $("wallet-view").classList.remove("hidden");
+      }
+    }
+
+    function clearFeedbackAttachmentsLocal() {
+      for (const att of feedbackAttachments) {
+        if (att.previewUrl && att.previewUrl.startsWith("blob:")) {
+          try { URL.revokeObjectURL(att.previewUrl); } catch {}
+        }
+      }
+      feedbackAttachments = [];
+      renderFeedbackAttachments();
+    }
+
+    async function collectFeedbackNow() {
+      if (!window.orca || feedbackCollecting) return;
+      feedbackCollecting = true;
+      feedbackOfflinePriority = false;
+      setFeedbackError("");
+      $("fb-success").classList.remove("show");
+      $("fb-form-wrap").style.display = "flex";
+      $("fb-loading").classList.add("show");
+      $("btn-fb-recollect").classList.add("spinning");
+      clearFeedbackAttachmentsLocal();
+      syncFeedbackSubmitMode();
+
+      try {
+        const res = await window.orca.plugin.request("feedback:collect", {
+          includeEnvConfig: feedbackToggles.env,
+          includeMediaNetwork: feedbackToggles.media,
+          includeOrcaLogs: feedbackToggles.orca,
+        });
+        feedbackDraft = res;
+        feedbackCategory = (res && res.suggestedCategory) || "chat";
+        $("fb-elapsed").textContent = typeof res.elapsedMs === "number" ? "耗时 " + res.elapsedMs + "ms" : "";
+        renderDiagnosisCards($("fb-diag-list"), res.selfDiagnosis || []);
+
+        const refBanner = $("fb-ref-banner");
+        if (res.recentMediaHint && res.recentMediaHint.shortRef) {
+          const hint = res.recentMediaHint;
+          const parts = [];
+          if (hint.model) parts.push(hint.model);
+          if (hint.httpStatus) parts.push("HTTP " + hint.httpStatus);
+          else if (hint.errorCode) parts.push(hint.errorCode);
+          const suffix = parts.length > 0 ? "（" + escapeHtml(parts.join(" · ")) + "）" : "";
+          refBanner.innerHTML =
+            '<span>已自动关联最近任务</span><span class="fb-ref-code">#' +
+            escapeHtml(hint.shortRef) +
+            "</span><span>" +
+            suffix +
+            "</span>";
+          refBanner.classList.add("show");
+        } else if (Array.isArray(res.extractedShortRefs) && res.extractedShortRefs.length > 0) {
+          refBanner.innerHTML =
+            '<span>已自动关联任务短码</span><span class="fb-ref-code">#' +
+            escapeHtml(res.extractedShortRefs[0]) +
+            "</span>";
+          refBanner.classList.add("show");
+        } else {
+          refBanner.classList.remove("show");
+          refBanner.innerHTML = "";
+        }
+
+        renderFeedbackCategoryChips();
+        renderFeedbackToggles();
+        refreshFeedbackPreview();
+      } catch {
+        setFeedbackError("本地体检采集异常，请点右上角重试或直接复制摘要。");
+      } finally {
+        feedbackCollecting = false;
+        $("fb-loading").classList.remove("show");
+        $("btn-fb-recollect").classList.remove("spinning");
+        syncFeedbackSubmitMode();
+      }
+    }
+
+    async function openFeedbackDrawer() {
+      applyFeedbackViewVisibility(true);
+      $("fb-desc").value = "";
+      $("fb-desc-count").textContent = "0/1000";
+      $("fb-preview-details").open = false;
+      $("fb-history-details").open = false;
+      await collectFeedbackNow();
+    }
+
+    function canvasToBlobAsync(canvas, mimeType, quality) {
+      return new Promise((resolve) => {
+        try {
+          canvas.toBlob((blob) => resolve(blob), mimeType, quality);
+        } catch {
+          resolve(null);
+        }
+      });
+    }
+
+    function loadImageElementFromFile(file) {
+      return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          URL.revokeObjectURL(url);
+          resolve(img);
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          reject(new Error("image_decode_failed"));
+        };
+        img.src = url;
+      });
+    }
+
+    function blobToBareBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const str = String(reader.result || "");
+          const idx = str.indexOf(",");
+          resolve(idx >= 0 ? str.slice(idx + 1) : str);
+        };
+        reader.onerror = () => reject(new Error("read_blob_failed"));
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    async function compressImageForFeedback(file) {
+      const img = await loadImageElementFromFile(file);
+      let width = img.naturalWidth || img.width || 1;
+      let height = img.naturalHeight || img.height || 1;
+      const longest = Math.max(width, height);
+      if (longest > FB_MAX_IMG_DIM) {
+        const ratio = FB_MAX_IMG_DIM / longest;
+        width = Math.max(1, Math.round(width * ratio));
+        height = Math.max(1, Math.round(height * ratio));
+      }
+
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("canvas_unavailable");
+
+      const qualities = [0.82, 0.68, 0.52, 0.38];
+      for (let round = 0; round < 3; round++) {
+        canvas.width = width;
+        canvas.height = height;
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        for (const mime of ["image/webp", "image/jpeg"]) {
+          for (const q of qualities) {
+            const blob = await canvasToBlobAsync(canvas, mime, q);
+            if (!blob) continue;
+            if (mime === "image/webp" && blob.type !== "image/webp") break;
+            if (blob.size > 0 && blob.size <= FB_MAX_IMG_BYTES) {
+              return blob;
+            }
+          }
+        }
+        width = Math.max(320, Math.round(width * 0.72));
+        height = Math.max(320, Math.round(height * 0.72));
+      }
+      throw new Error("image_too_large_after_compress");
+    }
+
+    async function stageFeedbackImageFiles(fileList) {
+      if (!window.orca || !feedbackDraft || !feedbackDraft.draftId) {
+        showToast("请等待体检完成后再添加截图");
+        return;
+      }
+      const files = Array.from(fileList || []).filter((f) => f && /^image\/(png|jpeg|webp)$/i.test(f.type || ""));
+      if (files.length === 0) {
+        showToast("仅支持 PNG / JPEG / WebP 图片");
+        return;
+      }
+      for (const file of files) {
+        if (feedbackAttachments.length >= FB_MAX_ATTACHMENTS) {
+          showToast("最多添加 " + FB_MAX_ATTACHMENTS + " 张截图");
+          break;
+        }
+        try {
+          const compressed = await compressImageForFeedback(file);
+          const base64 = await blobToBareBase64(compressed);
+          const res = await window.orca.plugin.request("feedback:stageAttachment", {
+            draftId: feedbackDraft.draftId,
+            name: file.name || "screenshot.webp",
+            base64,
+          });
+          if (!res || !res.ok || !res.attachment) {
+            showToast((res && res.error) || "截图添加失败");
+            continue;
+          }
+          feedbackAttachments.push({
+            id: res.attachment.id,
+            name: res.attachment.name,
+            sizeBytes: res.attachment.sizeBytes,
+            previewUrl: URL.createObjectURL(compressed),
+          });
+          renderFeedbackAttachments();
+          showToast("已压缩并添加截图 (" + formatKb(res.attachment.sizeBytes) + ")");
+        } catch {
+          showToast("截图压缩失败，可直接纯文本提交");
+        }
+      }
+    }
+
+    function buildDiagnosticSummaryText() {
+      const built = refreshFeedbackPreview();
+      const p = built.payload;
+      if (!p) return "Token Matrix 诊断摘要：尚未完成采集";
+      const lines = [
+        "【Token Matrix 诊断摘要】",
+        "问题分类：" + (FB_CAT_LABELS[p.category] || p.category),
+        "客户端：wallet v" + p.clientMeta.pluginVersion +
+          " | Orca " + (p.clientMeta.orcaVersion || "未知") +
+          " | " + p.clientMeta.os + "/" + p.clientMeta.arch,
+      ];
+      if (p.shortRefs && p.shortRefs.length > 0) {
+        lines.push("关联短码：" + p.shortRefs.map((r) => "#" + r).join(", "));
+      }
+      if (p.selfDiagnosis && p.selfDiagnosis.length > 0) {
+        lines.push("自动自查：" + p.selfDiagnosis.map((d) => d.title).join("；"));
+      }
+      const probes = (p.localBlackbox && p.localBlackbox.networkProbes) || [];
+      if (probes.length > 0) {
+        lines.push(
+          "网络探针：" +
+            probes
+              .map((pr) => pr.host + "=" + (pr.httpsOk ? "OK(" + pr.httpsMs + "ms)" : (pr.tlsError || pr.httpsError || "ERR")) + "[" + pr.ipClass + "]")
+              .join("; "),
+        );
+      }
+      if (p.description) {
+        lines.push("补充描述：" + p.description);
+      }
+      return lines.join("\n");
+    }
+
+    async function exportFeedbackJsonBundle() {
+      const built = refreshFeedbackPreview();
+      if (!built.payload) {
+        showToast("尚未生成诊断包，请稍候");
+        return;
+      }
+      const pretty = JSON.stringify(built.payload, null, 2);
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      const suggestedName =
+        "tm-diag-" +
+        d.getFullYear() +
+        pad(d.getMonth() + 1) +
+        pad(d.getDate()) +
+        "-" +
+        pad(d.getHours()) +
+        pad(d.getMinutes()) +
+        ".json";
+
+      if (window.orca && window.orca.files && typeof window.orca.files.saveAs === "function") {
+        try {
+          const res = await window.orca.files.saveAs({
+            suggestedName,
+            mimeType: "application/json",
+            data: pretty,
+          });
+          if (res && res.status === "saved") {
+            showToast("已导出脱敏诊断包");
+          }
+          return;
+        } catch {
+          // fall through to browser download / clipboard copy
+        }
+      }
+      try {
+        const blob = new Blob([pretty], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = suggestedName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast("已导出脱敏诊断包");
+      } catch {
+        await copyText(pretty, "脱敏诊断 JSON");
+      }
+    }
+
+    function renderRecentTicketsList(tickets, errorMsg) {
+      const body = $("fb-history-body");
+      const list = Array.isArray(tickets) ? tickets : [];
+      const repliedCount = list.filter((t) => Boolean(t.publicReply)).length;
+      $("fb-history-badge").textContent =
+        repliedCount > 0
+          ? repliedCount + " 条新回复 ▾"
+          : list.length > 0
+            ? list.length + " 条记录 ▾"
+            : "暂无记录 ▾";
+      if (list.length === 0) {
+        body.innerHTML = '<div class="fb-hist-empty">' + escapeHtml(errorMsg || "暂无已提交的反馈记录") + "</div>";
+        return;
+      }
+      const statusMap = {
+        open: "待处理",
+        triaging: "排查中",
+        resolved: "已解决",
+        closed: "已关闭",
+      };
+      body.innerHTML =
+        (errorMsg ? '<div class="fb-hist-meta" style="color:var(--warn)">' + escapeHtml(errorMsg) + "</div>" : "") +
+        list.map((t) => {
+          const stLabel = t.publicReply ? "已回复" : statusMap[t.status] || t.status || "待处理";
+          const stCls = t.publicReply || t.status === "resolved" ? "is-replied" : "";
+          const catLabel = FB_CAT_LABELS[t.category] || t.category || "反馈";
+          const dateLabel = formatShortDate(t.createdAt);
+          return `
+            <div class="fb-hist-item">
+              <div class="fb-hist-top">
+                <button class="fb-hist-ref" type="button" data-copy-ref="${escapeHtml(t.ticketRef)}">#${escapeHtml(t.ticketRef)}</button>
+                <span class="fb-hist-status ${stCls}">${escapeHtml(stLabel)}</span>
+              </div>
+              <div class="fb-hist-meta">${escapeHtml(catLabel)}${dateLabel ? " · " + escapeHtml(dateLabel) : ""}${t.descriptionPreview ? " · " + escapeHtml(t.descriptionPreview) : ""}</div>
+              ${t.publicReply ? '<div class="fb-hist-reply"><strong>客服回复：</strong>' + escapeHtml(t.publicReply) + "</div>" : ""}
+            </div>
+          `;
+        }).join("");
+    }
+
+    async function loadRecentFeedbackTickets() {
+      if (!window.orca) return;
+      $("fb-history-body").innerHTML = '<div class="fb-hist-empty">正在查询最近反馈与客服回复…</div>';
+      try {
+        const res = await window.orca.plugin.request("feedback:getRecentTickets", { refresh: true });
+        renderRecentTicketsList(res && res.tickets, res && res.error);
+      } catch {
+        renderRecentTicketsList([], "加载失败，请稍后重试");
+      }
+    }
+
+    $("btn-feedback").addEventListener("click", () => {
+      void openFeedbackDrawer();
+    });
+    $("btn-auth-feedback").addEventListener("click", () => {
+      void openFeedbackDrawer();
+    });
+    $("btn-fb-back").addEventListener("click", () => {
+      applyFeedbackViewVisibility(false);
+    });
+    $("btn-fb-done").addEventListener("click", () => {
+      applyFeedbackViewVisibility(false);
+    });
+    $("btn-fb-new").addEventListener("click", () => {
+      void openFeedbackDrawer();
+    });
+    $("btn-fb-recollect").addEventListener("click", () => {
+      void collectFeedbackNow();
+    });
+
+    $("fb-chips").addEventListener("click", (e) => {
+      const btn = e.target.closest(".fb-chip");
+      if (!btn) return;
+      const cat = btn.getAttribute("data-cat");
+      if (!cat) return;
+      feedbackCategory = cat;
+      renderFeedbackCategoryChips();
+      refreshFeedbackPreview();
+    });
+
+    $("fb-desc").addEventListener("input", () => {
+      $("fb-desc-count").textContent = $("fb-desc").value.length + "/1000";
+      refreshFeedbackPreview();
+    });
+
+    $("fb-tog-env").addEventListener("click", () => {
+      feedbackToggles.env = !feedbackToggles.env;
+      renderFeedbackToggles();
+      refreshFeedbackPreview();
+    });
+    $("fb-tog-media").addEventListener("click", () => {
+      feedbackToggles.media = !feedbackToggles.media;
+      renderFeedbackToggles();
+      refreshFeedbackPreview();
+    });
+    $("fb-tog-orca").addEventListener("click", () => {
+      feedbackToggles.orca = !feedbackToggles.orca;
+      renderFeedbackToggles();
+      refreshFeedbackPreview();
+    });
+
+    $("fb-preview-details").addEventListener("toggle", () => {
+      if ($("fb-preview-details").open) {
+        refreshFeedbackPreview();
+      }
+    });
+
+    $("btn-fb-add-img").addEventListener("click", () => {
+      $("fb-file-input").value = "";
+      $("fb-file-input").click();
+    });
+    $("fb-file-input").addEventListener("change", (e) => {
+      void stageFeedbackImageFiles(e.target.files);
+    });
+    $("feedback-view").addEventListener("paste", (e) => {
+      if (!feedbackOpen) return;
+      const items = e.clipboardData && e.clipboardData.items;
+      if (!items || items.length === 0) return;
+      const imgFiles = [];
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (it && it.kind === "file" && /^image\/(png|jpeg|webp)$/i.test(it.type || "")) {
+          const f = it.getAsFile();
+          if (f) imgFiles.push(f);
+        }
+      }
+      if (imgFiles.length > 0) {
+        e.preventDefault();
+        void stageFeedbackImageFiles(imgFiles);
+      }
+    });
+
+    $("fb-att-list").addEventListener("click", async (e) => {
+      const btn = e.target.closest(".fb-att-del");
+      if (!btn || !window.orca || !feedbackDraft) return;
+      const attId = btn.getAttribute("data-att-id");
+      if (!attId) return;
+      const idx = feedbackAttachments.findIndex((a) => a.id === attId);
+      if (idx >= 0) {
+        const removed = feedbackAttachments.splice(idx, 1)[0];
+        if (removed && removed.previewUrl && removed.previewUrl.startsWith("blob:")) {
+          try { URL.revokeObjectURL(removed.previewUrl); } catch {}
+        }
+        renderFeedbackAttachments();
+      }
+      await window.orca.plugin.request("feedback:removeAttachment", {
+        draftId: feedbackDraft.draftId,
+        attachmentId: attId,
+      }).catch(() => {});
+    });
+
+    $("fb-body").addEventListener("click", (e) => {
+      const diagBtn = e.target.closest(".fb-diag-action");
+      if (diagBtn) {
+        const url = diagBtn.getAttribute("data-diag-url");
+        if (url) void openExternalSafe(url);
+        return;
+      }
+      const refBtn = e.target.closest(".fb-hist-ref");
+      if (refBtn) {
+        const ref = refBtn.getAttribute("data-copy-ref");
+        if (ref) void copyText("#" + ref, "工单号");
+      }
+    });
+
+    $("btn-fb-submit").addEventListener("click", async () => {
+      if (!window.orca || feedbackSubmitting || feedbackCollecting) return;
+      feedbackSubmitting = true;
+      setFeedbackError("");
+      syncFeedbackSubmitMode();
+
+      try {
+        const res = await window.orca.plugin.request("feedback:submit", {
+          draftId: feedbackDraft ? feedbackDraft.draftId : "",
+          category: feedbackCategory,
+          description: $("fb-desc").value,
+          includeEnvConfig: feedbackToggles.env,
+          includeMediaNetwork: feedbackToggles.media,
+          includeOrcaLogs: feedbackToggles.orca,
+        });
+        if (res && res.ok && res.ticketRef) {
+          feedbackLastReceiptRef = res.ticketRef;
+          $("fb-ticket-ref").textContent = "#" + res.ticketRef;
+          const refs = Array.isArray(res.attachedShortRefs) && res.attachedShortRefs.length > 0
+            ? "已自动附带环境体检与短码 " + res.attachedShortRefs.map((r) => "#" + r).join("、") + "，客服可直接定位。"
+            : "已自动附带本机脱敏体检报告，客服凭工单号即可快速定位，无需重复找日志。";
+          $("fb-success-meta").textContent = refs;
+          renderDiagnosisCards($("fb-success-diag"), res.selfDiagnosis || []);
+          clearFeedbackAttachmentsLocal();
+          $("fb-form-wrap").style.display = "none";
+          $("fb-success").classList.add("show");
+          showToast("反馈已提交 #" + res.ticketRef);
+        } else {
+          feedbackOfflinePriority = true;
+          setFeedbackError((res && res.error) || "提交失败，请导出脱敏诊断包或复制摘要发送给客服。");
+        }
+      } catch {
+        feedbackOfflinePriority = true;
+        setFeedbackError("提交异常，请直接导出脱敏诊断包或复制摘要发送给客服。");
+      } finally {
+        feedbackSubmitting = false;
+        syncFeedbackSubmitMode();
+      }
+    });
+
+    $("btn-fb-copy-ref").addEventListener("click", () => {
+      if (feedbackLastReceiptRef) {
+        void copyText("#" + feedbackLastReceiptRef, "工单号");
+      }
+    });
+    $("btn-fb-export").addEventListener("click", () => {
+      void exportFeedbackJsonBundle();
+    });
+    $("btn-fb-copy-summary").addEventListener("click", () => {
+      void copyText(buildDiagnosticSummaryText(), "诊断摘要");
+    });
+
+    $("fb-history-details").addEventListener("toggle", () => {
+      if ($("fb-history-details").open) {
+        void loadRecentFeedbackTickets();
       }
     });
 

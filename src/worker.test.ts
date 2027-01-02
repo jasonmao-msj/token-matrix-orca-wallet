@@ -9,6 +9,17 @@ import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 import { mockHost, mountWorker } from "orca/testing";
 import { readInstallerHandoff } from "./handoff";
+import * as feedbackCollectorMod from "./feedback/collector";
+import * as feedbackProbeMod from "./feedback/probe";
+import * as feedbackRedactorMod from "./feedback/redactor";
+import * as feedbackSubmitMod from "./feedback/submit";
+import type {
+  FeedbackCollectResult,
+  FeedbackSubmitResult,
+  GetRecentTicketsResult,
+  RemoveAttachmentResult,
+  StageAttachmentResult,
+} from "./feedback/types";
 import type {
   ApplyUpdateResult,
   CompleteCodeResult,
@@ -280,7 +291,7 @@ function startMockMatrixServer() {
                 updateNoticeOverride !== undefined
                   ? updateNoticeOverride
                   : {
-                      version: "1.4.0",
+                      version: "1.6.0",
                       summary: "新增性能优化",
                       ...(updateDownloadUrl ? { downloadUrl: updateDownloadUrl } : {}),
                     },
@@ -529,7 +540,7 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
     // Initially signed out -> status bar shows 未登录
     const initial = (await worker.request("wallet:getState")) as unknown as WalletSummary;
     assert.equal(initial.authStatus, "signed_out");
-    assert.equal(initial.pluginVersion, "1.3.1");
+    assert.equal(initial.pluginVersion, "1.5.0");
 
     // Start Scheme A browser OAuth -> clean authorize URL with PKCE challenge & loopback redirect_uri
     const started = (await worker.request("wallet:startBrowserAuth")) as unknown as StartAuthResult;
@@ -557,8 +568,8 @@ test("real HTTP OAuth PKCE loopback, 304 caching, low-balance tones, 401 expiry,
     assert.equal(signedIn.account.nickname, "RealUser");
     assert.equal(signedIn.balanceYuan, 186.4);
     assert.equal(signedIn.models.length, 2);
-    assert.equal(signedIn.updateVisible, true, "remote v1.4.0 > v1.3.1 should surface update notice");
-    assert.equal(mock.getStats().lastOverviewPluginVersion, "1.3.1");
+    assert.equal(signedIn.updateVisible, true, "remote v1.6.0 > v1.5.0 should surface update notice");
+    assert.equal(mock.getStats().lastOverviewPluginVersion, "1.5.0");
 
     // Concurrent wallet:refresh calls settle with refreshing === false and update low-balance tone
     mock.setBalance(6.8);
@@ -1341,7 +1352,7 @@ test("applyPluginUpdate cohort routing: legacy local.wallet fallback, dev mode g
     workerMod.setWorkerRuntimeForTest(null);
   }
 
-  // Case 2: git-installed jasonmao-msj.wallet advances from 1.3.0 -> 1.4.0 -> returns ok:true, status:"updated"
+  // Case 2: git-installed jasonmao-msj.wallet advances from 1.5.0 -> 1.6.0 -> returns ok:true, status:"updated"
   let listCount2 = 0;
   const scheduler2 = createFakeScheduler(1_760_000_000_000, 0.5);
   workerMod.setWorkerRuntimeForTest({
@@ -1357,7 +1368,7 @@ test("applyPluginUpdate cohort routing: legacy local.wallet fallback, dev mode g
               plugins: [
                 {
                   pluginKey: "jasonmao-msj.wallet",
-                  version: listCount2 === 1 ? "1.3.0" : "1.4.0",
+                  version: listCount2 === 1 ? "1.5.0" : "1.6.0",
                   isDev: false,
                   source: { kind: "git" },
                 },
@@ -1387,8 +1398,8 @@ test("applyPluginUpdate cohort routing: legacy local.wallet fallback, dev mode g
     assert.equal(res.ok, true);
     assert.equal(res.status, "updated");
     assert.equal(res.updated, true);
-    assert.equal(res.targetVersion, "1.4.0");
-    assert.equal(res.message, "已更新至 v1.4.0");
+    assert.equal(res.targetVersion, "1.6.0");
+    assert.equal(res.message, "已更新至 v1.6.0");
     assert.equal(listCount2, 2);
   } finally {
     await worker2.deactivate();
@@ -2564,13 +2575,13 @@ test("resolveLocalOrcaCli on Linux prioritizes orca-ide (resources/bin, ~/.local
 
 test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed swap, detached reload, and pendingUpdate completion", async () => {
   const keys = createTestEd25519Keypair();
-  const signedV14 = buildSignedTestBundle(keys.privateKeyPem, { version: "1.4.0", minOrca: "1.5.0" });
+  const signedV16 = buildSignedTestBundle(keys.privateKeyPem, { version: "1.6.0", minOrca: "1.5.0" });
 
   const mock = startMockMatrixServer();
   mock.setCustomRouteHandler((req, res, reqUrl) => {
-    if (req.method === "GET" && reqUrl.pathname === "/api/downloads/orca-wallet/bundle/1.4.0") {
+    if (req.method === "GET" && reqUrl.pathname === "/api/downloads/orca-wallet/bundle/1.6.0") {
       res.writeHead(200, { "content-type": "application/gzip" });
-      res.end(signedV14.gzBytes);
+      res.end(signedV16.gzBytes);
       return true;
     }
     return false;
@@ -2598,12 +2609,12 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
 
     // 1) requiresReconsent blocks automatic download & returns status:"reconsent_required"
     mock.setUpdateNotice({
-      version: "1.4.0",
+      version: "1.6.0",
       summary: "新增权限版本",
-      bundleSha256: signedV14.sha256,
-      bundleSize: signedV14.size,
+      bundleSha256: signedV16.sha256,
+      bundleSize: signedV16.size,
       signatureKeyId: "k1",
-      signature: signedV14.signature,
+      signature: signedV16.signature,
       minOrca: "1.5.0",
       requiresReconsent: true,
     });
@@ -2670,12 +2681,12 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
 
       // 2) Clear requiresReconsent -> minOrca 1.5.0 still blocks when host is 1.4.300
       mock.setUpdateNotice({
-        version: "1.4.0",
+        version: "1.6.0",
         summary: "COS 一键更新",
-        bundleSha256: signedV14.sha256,
-        bundleSize: signedV14.size,
+        bundleSha256: signedV16.sha256,
+        bundleSize: signedV16.size,
         signatureKeyId: "k1",
-        signature: signedV14.signature,
+        signature: signedV16.signature,
         minOrca: "1.5.0",
         requiresReconsent: false,
       });
@@ -2740,30 +2751,30 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       // Fire summary poll too so we assert X-Plugin-Version on /summary
       scheduler2.fireActiveTimer();
       await waitFor(() => mock.getStats().summaryCalls >= 1, "summary called");
-      assert.equal(mock.getStats().lastSummaryPluginVersion, "1.3.1");
+      assert.equal(mock.getStats().lastSummaryPluginVersion, "1.5.0");
 
       const applyRes = (await worker2.request("wallet:applyUpdate")) as unknown as ApplyUpdateResult;
       assert.equal(applyRes.ok, true);
       assert.equal(applyRes.status, "applying");
-      assert.equal(applyRes.targetVersion, "1.4.0");
+      assert.equal(applyRes.targetVersion, "1.6.0");
 
       // Second click while applying returns status:"applying" calmly
       const dupRes = (await worker2.request("wallet:applyUpdate")) as unknown as ApplyUpdateResult;
       assert.equal(dupRes.ok, true);
       assert.equal(dupRes.status, "applying");
 
-      // Verify current/ was atomically swapped to v1.4.0
+      // Verify current/ was atomically swapped to v1.6.0
       assert.equal(fs.existsSync(path.join(currentDir, "old.txt")), false);
       assert.ok(
-        fs.readFileSync(path.join(currentDir, "src", "worker.ts"), "utf8").includes('const PLUGIN_VERSION = "1.4.0";'),
+        fs.readFileSync(path.join(currentDir, "src", "worker.ts"), "utf8").includes('const PLUGIN_VERSION = "1.6.0";'),
       );
 
       // Verify pendingUpdate persisted in orca.storage BEFORE reload
       const storedCache = worker2.host.data().storage["wallet.cache.v1"] as {
         pendingUpdate?: { fromVersion: string; targetVersion: string; startedAtMs: number } | null;
       };
-      assert.equal(storedCache.pendingUpdate?.fromVersion, "1.3.1");
-      assert.equal(storedCache.pendingUpdate?.targetVersion, "1.4.0");
+      assert.equal(storedCache.pendingUpdate?.fromVersion, "1.5.0");
+      assert.equal(storedCache.pendingUpdate?.targetVersion, "1.6.0");
 
       // Verify detached reload scheduled after 60ms with hardcoded "local.wallet"
       assert.equal(reloadCallbacks.length, 1);
@@ -2775,7 +2786,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       workerMod.setWorkerRuntimeForTest(null);
     }
 
-    // 4) Next activate() with pendingUpdate targetVersion <= PLUGIN_VERSION (1.3.1) surfaces justUpdatedVersion once & clears storage
+    // 4) Next activate() with pendingUpdate targetVersion <= PLUGIN_VERSION (1.5.0) surfaces justUpdatedVersion once & clears storage
     const scheduler3 = createFakeScheduler(1_760_000_010_000, 0.5);
     workerMod.setWorkerRuntimeForTest(scheduler3.overrides);
     const worker3 = await mountWorker(workerMod, {
@@ -2802,8 +2813,8 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
             lastOverviewAtMs: 0,
             lastAlertLevel: "normal",
             pendingUpdate: {
-              fromVersion: "1.3.0",
-              targetVersion: "1.3.1",
+              fromVersion: "1.4.0",
+              targetVersion: "1.5.0",
               startedAtMs: 1_760_000_005_000,
             },
           },
@@ -2818,7 +2829,7 @@ test("end-to-end Cohort A COS self-update: reconsent gate, minOrca gate, signed 
       assert.equal(storedAfterActivate.pendingUpdate, null, "pendingUpdate cleared on successful activation");
 
       const firstOpen = (await worker3.request("wallet:panelOpened")) as unknown as WalletSummary;
-      assert.equal(firstOpen.justUpdatedVersion, "1.3.1", "remounted panel receives justUpdatedVersion once");
+      assert.equal(firstOpen.justUpdatedVersion, "1.5.0", "remounted panel receives justUpdatedVersion once");
 
       const secondRead = (await worker3.request("wallet:getState")) as unknown as WalletSummary;
       assert.equal(secondRead.justUpdatedVersion, null, "justUpdatedVersion cleared after panel consumed it");
@@ -3622,9 +3633,9 @@ test("v1.3.1 static contract guardrails: zero permission drift, version lockstep
   const panelHtml = fs.readFileSync(path.join(rootDir, "src", "panel.html"), "utf8");
   const readme = fs.readFileSync(path.join(rootDir, "README.md"), "utf8");
 
-  // 1) Version 1.3.1 lockstep
-  assert.equal(manifest.version, "1.3.1");
-  assert.ok(workerSrc.includes('const PLUGIN_VERSION = "1.3.1";'));
+  // 1) Version 1.5.0 lockstep
+  assert.equal(manifest.version, "1.5.0");
+  assert.ok(workerSrc.includes('const PLUGIN_VERSION = "1.5.0";'));
 
   // 2) Zero permission/command expansion (enables Ed25519 silent in-place hot update from v1.2.x)
   assert.deepEqual(
@@ -4331,4 +4342,900 @@ test("panel.html family theme CSS vars, palette parity with model-families.ts, a
   // Reject unsafe CSS injection in explicitColor and fall back to safe deterministic hex
   const sanitized = panelHelpers.resolveFamilyColorCss("deepseek", "red;background:url(https://evil.example)", 0);
   assert.equal(sanitized, workerMod.colorForModel("deepseek", 0));
+});
+
+// ============================================================================
+// v1.5.0 One-Click Feedback, Redaction, Probes, Local Self-Diagnosis,
+// Chunked Attachments, Worker RPC E2E, and Silent Self-Update Compatibility
+// ============================================================================
+
+test("feedback redactor adversarial: strips all secrets, proxy creds, prompts, emails, and local paths to zero leakage", () => {
+  const redactor = feedbackRedactorMod.createRedactor({
+    homedir: "/Users/alice_dev",
+    username: "alice_dev",
+    maxStringLength: 1024,
+  });
+
+  const hostileInput = {
+    skKey: "error with sk-proj-SecretKey1234567890abcd in header",
+    tmoToken: "Authorization: Bearer tmo_liveSecretToken1234567890",
+    tmoaToken: "code tm_oa_OneTimeAuthCode987654321",
+    cakKey: "internal cak_ConsumerAccessKey123456789",
+    jwtLine: "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+    proxyCreds: "HTTPS_PROXY=http://alice_dev:SuperSecretPass99@127.0.0.1:7890",
+    tomlBearer: 'experimental_bearer_token = "sk-live-secret9999999999"',
+    proxyManagedPreserved: 'ANTHROPIC_AUTH_TOKEN="PROXY_MANAGED"',
+    macPath: "/Users/alice_dev/Desktop/private-photo.heic",
+    winPath: "C:\\Users\\bob_win\\AppData\\Local\\secret.png",
+    escapedWinPath: "C:\\\\Users\\\\bob_win\\\\Documents\\\\test.png",
+    rawEmail: "contact alice.real@example.com for invoice",
+    nested: {
+      apiKey: "should-be-completely-redacted",
+      api_key: "also-redacted",
+      token: "nested-token-redacted",
+      password: "nested-password",
+      experimental_bearer_token: "sk-nested-1234567890",
+      prompt: "A secret user prompt about confidential roadmap",
+      negative_prompt: "nsfw secret prompt",
+      hasKey: true,
+      keyPrefix4: "sk-p",
+      hasProxyManaged: true,
+    },
+  };
+
+  const clean = redactor.redactValue(hostileInput);
+  const serialized = JSON.stringify(clean);
+
+  // Zero leakage assertions
+  for (const forbidden of [
+    "SecretKey1234567890",
+    "tmo_liveSecretToken",
+    "tm_oa_OneTimeAuthCode",
+    "cak_ConsumerAccessKey",
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+    "SuperSecretPass99",
+    "sk-live-secret9999999999",
+    "/Users/alice_dev",
+    "alice_dev",
+    "bob_win",
+    "alice.real@example.com",
+    "should-be-completely-redacted",
+    "also-redacted",
+    "nested-token-redacted",
+    "nested-password",
+    "confidential roadmap",
+    "nsfw secret prompt",
+  ]) {
+    assert.equal(serialized.includes(forbidden), false, `redacted output must NOT contain: ${forbidden}`);
+  }
+
+  // Structural metadata & safe diagnostic markers preserved
+  assert.equal(clean.macPath, "~/Desktop/private-photo.heic");
+  assert.ok(clean.winPath.startsWith("~\\AppData\\Local\\secret.png"));
+  assert.ok(clean.proxyManagedPreserved.includes("PROXY_MANAGED"));
+  assert.equal(clean.nested.hasKey, true);
+  assert.equal(clean.nested.keyPrefix4, "sk-p");
+  assert.equal(clean.nested.hasProxyManaged, true);
+  assert.equal(clean.nested.apiKey, "[REDACTED]");
+  assert.equal(clean.nested.prompt, "[REDACTED]");
+  assert.ok(clean.proxyCreds.includes("http://[REDACTED]@127.0.0.1:7890"));
+});
+
+test("feedback probe: reads only 6 allowlisted proxy envs, classifies Fake-IP 198.18.0.0/15, and records TLS/clock skew gracefully", async () => {
+  const proxySummary = feedbackProbeMod.collectProxyEnv({
+    HTTPS_PROXY: "http://user1:topsecret99@127.0.0.1:7890",
+    NO_PROXY: "localhost,127.0.0.1",
+    SSL_CERT_FILE: "/Users/alice/certs/corp.pem",
+    SECRET_UNRELATED_ENV: "sk-must-never-be-read-1234567890",
+    AWS_SECRET_ACCESS_KEY: "super-secret-aws-key",
+  });
+
+  const proxyJson = JSON.stringify(proxySummary);
+  assert.equal(proxySummary.httpsProxy, "http://[REDACTED]@127.0.0.1:7890");
+  assert.equal(proxySummary.hasLocalProxy, true);
+  assert.equal(proxySummary.localProxyTarget, "127.0.0.1:7890");
+  assert.equal(proxySummary.sslCertFile, "~/certs/corp.pem");
+  assert.equal(proxyJson.includes("topsecret99"), false);
+  assert.equal(proxyJson.includes("sk-must-never-be-read"), false);
+  assert.equal(proxyJson.includes("super-secret-aws-key"), false);
+
+  assert.equal(feedbackProbeMod.classifyIpAddress("198.18.0.1"), "fake_ip");
+  assert.equal(feedbackProbeMod.classifyIpAddress("198.19.255.254"), "fake_ip");
+  assert.equal(feedbackProbeMod.classifyIpAddress("::ffff:198.18.1.2"), "fake_ip");
+  assert.equal(feedbackProbeMod.classifyIpAddress("127.0.0.1"), "loopback");
+  assert.equal(feedbackProbeMod.classifyIpAddress("10.0.0.5"), "private");
+  assert.equal(feedbackProbeMod.classifyIpAddress("104.21.10.2"), "public");
+
+  const { networkProbes } = await feedbackProbeMod.runNetworkProbes({
+    env: { HTTPS_PROXY: "http://127.0.0.1:7890" },
+    dnsLookup: async (host) =>
+      host === "www.token-matrix.com"
+        ? [{ address: "198.18.0.12", family: 4 }]
+        : [{ address: "104.21.10.2", family: 4 }],
+    tlsProbe: async (host) =>
+      host === "www.token-matrix.com"
+        ? { ok: false, issuer: null, subject: null, ms: 42, error: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" }
+        : { ok: true, issuer: "WE1", subject: host, ms: 35, error: null },
+    httpProbe: async (host) =>
+      host === "www.token-matrix.com"
+        ? { ok: false, status: null, ms: 55, error: "ECONNREFUSED", clockSkewMs: null }
+        : { ok: true, status: 200, ms: 88, error: null, clockSkewMs: 420_000 },
+  });
+
+  assert.equal(networkProbes.length, 3);
+  assert.equal(networkProbes[0]?.host, "www.token-matrix.com");
+  assert.equal(networkProbes[0]?.ipClass, "fake_ip");
+  assert.equal(networkProbes[0]?.tlsOk, false);
+  assert.equal(networkProbes[1]?.httpsOk, true);
+  assert.equal(networkProbes[1]?.clockSkewMs, 420_000);
+});
+
+test("feedback collector & diagnoseLocally: isolated tmpdir collection never reads cc-switch.db and hits all deterministic self-diagnosis rules", async () => {
+  const tmpHome = path.join(os.tmpdir(), `tm-fb-col-${crypto.randomBytes(6).toString("hex")}`);
+  const nowMs = Date.parse("2027-01-02T12:00:00Z");
+
+  try {
+    // 1. tm-media blackbox NDJSON (with a corrupted line & secret bait & recent #M8A2F9 failure)
+    const bbDir = path.join(tmpHome, ".token-matrix", "blackbox");
+    fs.mkdirSync(bbDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(bbDir, "tm-media.ndjson"),
+      [
+        JSON.stringify({
+          v: 1,
+          ts: "2027-01-02T11:55:00Z",
+          ver: "0.7.1",
+          tool: "media_generate",
+          model: "kling-v2",
+          ok: false,
+          http_status: 422,
+          error_code: "EDGE_DOWNLOAD_TIMEOUT",
+          short_ref: "M8A2F9",
+          prompt: "SECRET_PROMPT_SHOULD_BE_STRIPPED",
+        }),
+        "{broken-json-line",
+      ].join("\n"),
+      "utf8",
+    );
+
+    // 2. setup.log & setup-state.json (macOS path under tmpHome)
+    const setupDir = path.join(tmpHome, "Library", "Application Support", "com.tokenmatrix.setup");
+    fs.mkdirSync(path.join(setupDir, "logs"), { recursive: true });
+    fs.writeFileSync(
+      path.join(setupDir, "logs", "setup.log"),
+      `INFO startup at ${tmpHome}/bin with Bearer sk-setup-log-secret12345678\nWARN something`,
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(setupDir, "setup-state.json"),
+      JSON.stringify({ managedLifecycle: "configured", lastAppVersion: "0.6.6", keyFingerprint: "fp_secret" }),
+      "utf8",
+    );
+
+    // 3. CC Switch settings.json + bait cc-switch.db (MUST NEVER BE READ)
+    const ccDir = path.join(tmpHome, ".cc-switch");
+    fs.mkdirSync(ccDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(ccDir, "settings.json"),
+      JSON.stringify({ currentProviderClaude: "token-matrix", currentProviderCodex: "token-matrix" }),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(ccDir, "cc-switch.db"),
+      "SQLITE_BAIT sk-ccswitch-db-never-read-99999999",
+      "utf8",
+    );
+
+    // 4. Live client configs (Claude with PROXY_MANAGED + 15721 + tm-media low timeout, Codex with secret)
+    const claudeDir = path.join(tmpHome, ".claude");
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(claudeDir, "settings.json"),
+      JSON.stringify({
+        env: {
+          ANTHROPIC_BASE_URL: "http://127.0.0.1:15721",
+          ANTHROPIC_AUTH_TOKEN: "PROXY_MANAGED",
+          MCP_TOOL_TIMEOUT: "60000",
+        },
+        mcpServers: { "tm-media": { command: "tm-media" } },
+      }),
+      "utf8",
+    );
+
+    const codexDir = path.join(tmpHome, ".codex");
+    fs.mkdirSync(codexDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(codexDir, "config.toml"),
+      [
+        'base_url = "https://token-matrix.com/v1"',
+        'experimental_bearer_token = "sk-codex-live-secret-99999999"',
+        "[mcp_servers.tm-media]",
+        "tool_timeout_sec = 300",
+      ].join("\n"),
+      "utf8",
+    );
+
+    // 5. Orca daemon.log (old error filtered out, recent error kept & redacted, INFO skipped) & Crashpad
+    const orcaDir = path.join(tmpHome, "Library", "Application Support", "orca");
+    fs.mkdirSync(path.join(orcaDir, "logs"), { recursive: true });
+    fs.mkdirSync(path.join(orcaDir, "Crashpad", "completed"), { recursive: true });
+    fs.writeFileSync(
+      path.join(orcaDir, "logs", "daemon.log"),
+      [
+        "2027-01-02T11:00:00Z ERROR old-line-outside-10m-window",
+        "2027-01-02T11:58:00Z INFO routine-info-skipped",
+        `2027-01-02T11:59:00Z ERROR tm-media stdio failed at ${tmpHome}/bin token=tmo_daemon_secret_123456`,
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(orcaDir, "Crashpad", "completed", "crash1.dmp"), "minidump", "utf8");
+
+    const walletState: WalletSummary = {
+      pluginVersion: "1.5.0",
+      apiOrigin: "https://www.token-matrix.com",
+      authStatus: "signed_in",
+      authFlow: "idle",
+      authUrl: null,
+      account: { nickname: "User", maskedEmail: "us***@example.com" },
+      balanceYuan: 0,
+      todayYuan: 0,
+      monthYuan: 0,
+      dailyAvgYuan: 0,
+      estDays: 0,
+      level: "critical",
+      subscription: {
+        active: true,
+        planName: "Pro 订阅",
+        status: "capped",
+        expiresAt: "2027-01-20T00:00:00Z",
+        daysLeft: 18,
+        remainingPct: 0,
+        primaryWindow: { window: "5h", label: "5 小时", remainingPct: 0, resetAt: null, capped: true },
+        windows: [],
+        familyCaps: [],
+        fallbackToPayg: false,
+        manageUrl: "https://www.token-matrix.com/console/subscription",
+      },
+      models: [],
+      config: workerMod.defaultRemoteConfig("https://www.token-matrix.com"),
+      masked: false,
+      refreshing: false,
+      updatingPlugin: false,
+      updateVisible: false,
+      lastError: null,
+    };
+
+    const collected = await feedbackCollectorMod.collectLocalBlackbox({
+      walletState,
+      signedIn: true,
+      apiOrigin: "https://www.token-matrix.com",
+      deps: {
+        homedir: tmpHome,
+        username: "tester_isolated",
+        platform: "darwin",
+        arch: "arm64",
+        osRelease: "24.3.0",
+        env: { HTTPS_PROXY: "http://u:pass123@127.0.0.1:7890" },
+        now: () => nowMs,
+        pluginVersion: "1.5.0",
+        hasOrcaCli: () => true,
+        execBinary: async () => ({ ok: false, stdout: "" }),
+        runOrcaCliJson: async (args) => {
+          if (args[0] === "--version") return { ok: true, stdout: "Orca 1.4.200\n" };
+          if (args[0] === "status") return { ok: true, stdout: JSON.stringify({ ok: true, result: { app: { running: true } } }) };
+          if (args[0] === "mcp") return { ok: true, stdout: JSON.stringify({ ok: true, result: { servers: [] } }) };
+          if (args[0] === "plugin" && args[1] === "list") {
+            return {
+              ok: true,
+              stdout: JSON.stringify({
+                ok: true,
+                result: {
+                  plugins: [
+                    { pluginKey: "local.wallet", version: "1.5.0", status: "running", isDev: false },
+                    { pluginKey: "jasonmao-msj.wallet", version: "1.4.0", status: "running", isDev: false },
+                  ],
+                },
+              }),
+            };
+          }
+          if (args[0] === "plugin" && args[1] === "logs") {
+            return { ok: true, stdout: JSON.stringify({ ok: true, result: { lines: ["wallet started", "err Bearer sk-wallet-log-99999999"] } }) };
+          }
+          if (args[0] === "diagnostics") {
+            return { ok: true, stdout: JSON.stringify({ ok: true, result: { rssBytes: 123456, argv: ["--secret=sk-never-keep-12345678"] } }) };
+          }
+          return { ok: false, stdout: "" };
+        },
+        probeNetwork: async () => ({
+          proxyEnv: feedbackProbeMod.collectProxyEnv({ HTTPS_PROXY: "http://u:pass123@127.0.0.1:7890" }),
+          networkProbes: [
+            {
+              host: "www.token-matrix.com",
+              dnsIps: ["198.18.0.5"],
+              ipClass: "fake_ip",
+              dnsMs: 10,
+              dnsError: null,
+              tlsOk: false,
+              tlsIssuer: null,
+              tlsSubject: null,
+              tlsMs: 30,
+              tlsError: "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+              httpsOk: false,
+              httpsStatus: null,
+              httpsMs: 35,
+              httpsError: "ECONNREFUSED",
+              clockSkewMs: null,
+            },
+          ],
+        }),
+      },
+    });
+
+    const fullJson = JSON.stringify(collected);
+    // Absolute secret/privacy leakage assertions
+    for (const leaked of [
+      "sk-ccswitch-db-never-read",
+      "sk-codex-live-secret",
+      "sk-setup-log-secret",
+      "tmo_daemon_secret",
+      "sk-wallet-log-99999999",
+      "sk-never-keep-12345678",
+      "SECRET_PROMPT_SHOULD_BE_STRIPPED",
+      "pass123",
+      tmpHome,
+    ]) {
+      assert.equal(fullJson.includes(leaked), false, `blackbox must NEVER contain: ${leaked}`);
+    }
+
+    assert.equal(collected.suggestedCategory, "media");
+    assert.deepEqual(collected.extractedShortRefs, ["M8A2F9"]);
+    assert.equal(collected.recentMediaHint?.shortRef, "M8A2F9");
+    assert.equal(collected.fullBlackbox.configHealth?.claude.hasProxyManaged, true);
+    assert.equal(collected.fullBlackbox.configHealth?.claude.hasStaleProxy15721, true);
+    assert.equal(collected.fullBlackbox.configHealth?.codex.hasKey, true);
+    assert.equal(collected.fullBlackbox.configHealth?.codex.keyPrefix4, "sk-c");
+    assert.equal(collected.fullBlackbox.orcaDaemonErrorsTail.length, 1);
+    assert.ok(collected.fullBlackbox.crashpadLatestMtime);
+    assert.equal((collected.fullBlackbox.orcaMemorySummary as Record<string, unknown>)?.rssBytes, 123456);
+
+    const diagCodes = new Set(collected.selfDiagnosis.map((d) => d.code));
+    assert.ok(diagCodes.has("subscription_capped_no_fallback"));
+    assert.ok(diagCodes.has("network_fake_ip_tls"));
+    assert.ok(diagCodes.has("stale_proxy_managed"));
+    assert.ok(diagCodes.has("tm_media_missing"));
+    assert.ok(diagCodes.has("orca_version_old"));
+    assert.ok(diagCodes.has("wallet_plugin_duplicate"));
+    assert.ok(diagCodes.has("claude_mcp_timeout_low"));
+
+    // Verify transparent toggle filtering keeps preview bytes === transmitted bytes
+    const withoutOrcaLogs = feedbackCollectorMod.buildFinalFeedbackPayload({
+      category: "media",
+      description: "测试提交",
+      clientMeta: collected.clientMeta,
+      extractedShortRefs: collected.extractedShortRefs,
+      fullBlackbox: collected.fullBlackbox,
+      selfDiagnosis: collected.selfDiagnosis,
+      includeOptions: { includeEnvConfig: true, includeMediaNetwork: true, includeOrcaLogs: false },
+    });
+    assert.deepEqual(withoutOrcaLogs.payload.localBlackbox.orcaDaemonErrorsTail, []);
+    assert.deepEqual(withoutOrcaLogs.payload.localBlackbox.orcaWalletLogsTail, []);
+    assert.equal(withoutOrcaLogs.payload.localBlackbox.crashpadLatestMtime, null);
+    assert.equal(withoutOrcaLogs.payload.localBlackbox.orcaMemorySummary, null);
+    assert.equal(Buffer.byteLength(withoutOrcaLogs.json, "utf8"), withoutOrcaLogs.bytes);
+
+    // Also verify payg balance_zero diagnosis when no active subscription
+    const zeroPaygDiag = feedbackCollectorMod.diagnoseLocally(
+      collected.fullBlackbox,
+      { ...walletState, subscription: null, balanceYuan: 0 },
+      collected.clientMeta,
+      nowMs,
+    );
+    assert.ok(zeroPaygDiag.selfDiagnosis.some((d) => d.code === "balance_zero"));
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("feedback AttachmentStagingStore: magic bytes, <= 450 KiB cap, max 3 images, and 5-minute TTL eviction", () => {
+  let fakeNow = 1_760_000_000_000;
+  const store = new feedbackSubmitMod.AttachmentStagingStore(() => fakeNow);
+
+  const validPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+  const validWebp = Buffer.from("52494646100000005745425056503820", "hex");
+  const validJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  const badMagic = Buffer.from("NOT_AN_IMAGE_PAYLOAD", "utf8");
+
+  // Reject invalid magic bytes
+  const badRes = store.stage({ draftId: "d1", name: "evil.png", base64: badMagic.toString("base64") });
+  assert.equal(badRes.ok, false);
+
+  // Reject > 450 KiB single image
+  const oversized = Buffer.concat([validPng, new Uint8Array(451 * 1024).fill(0x41)]);
+  const bigRes = store.stage({ draftId: "d1", name: "huge.png", base64: oversized.toString("base64") });
+  assert.equal(bigRes.ok, false);
+
+  // Accept up to 3 valid images (WebP / PNG / JPEG), each chunk well below 1 MiB IPC cap
+  const r1 = store.stage({ draftId: "d1", name: "../shot 1.webp", base64: validWebp.toString("base64") });
+  const r2 = store.stage({ draftId: "d1", name: "shot2.png", base64: validPng.toString("base64") });
+  const r3 = store.stage({ draftId: "d1", name: "shot3.jpg", base64: validJpeg.toString("base64") });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.attachment?.mimeType, "image/webp");
+  assert.equal(r1.attachment?.name, "shot_1.webp");
+  assert.equal(r2.ok, true);
+  assert.equal(r3.ok, true);
+  assert.equal(r3.totalCount, 3);
+
+  // 4th image rejected
+  const r4 = store.stage({ draftId: "d1", name: "shot4.png", base64: validPng.toString("base64") });
+  assert.equal(r4.ok, false);
+  assert.equal(r4.totalCount, 3);
+
+  // Remove one -> count drops to 2
+  const rem = store.remove("d1", r2.attachment!.id);
+  assert.equal(rem.ok, true);
+  assert.equal(rem.totalCount, 2);
+
+  // Advance clock > 5 minutes -> auto-evicted
+  fakeNow += feedbackSubmitMod.ATTACHMENT_TTL_MS + 1_000;
+  assert.equal(store.getAttachments("d1").length, 0);
+});
+
+test("worker feedback RPC E2E: JSON & multipart upload, on-demand recent tickets, offline fallback, and zero /summary poll contamination", async () => {
+  const mock = startMockMatrixServer();
+  const capturedFeedbackRequests: Array<{
+    method: string;
+    contentType: string;
+    pluginVersion: string;
+    auth: string;
+    rawBody: Uint8Array;
+  }> = [];
+  let failNextPost = false;
+
+  mock.setCustomRouteHandler((req, res, reqUrl) => {
+    if (reqUrl.pathname !== "/api/plugin/feedback") return false;
+    const headers = readRequestHeaders(req);
+    const method = (req.method || "GET").toUpperCase();
+    // Note: startMockMatrixServer already consumed body before calling customRouteHandler? No, let's check:
+    // In startMockMatrixServer, customRouteHandler runs inside req.on("end") with string body.
+    // For binary multipart fidelity, we assert via feedbackHttpDeps or direct HTTP route below.
+    if (method === "GET") {
+      capturedFeedbackRequests.push({
+        method,
+        contentType: String(headers["content-type"] || ""),
+        pluginVersion: String(headers["x-tm-plugin-version"] || ""),
+        auth: String(headers.authorization || ""),
+        rawBody: Buffer.from(""),
+      });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          tickets: [
+            {
+              ticketRef: "FB-9K2M1Q",
+              category: "media",
+              status: "resolved",
+              createdAt: "2027-01-02T11:30:01Z",
+              publicReply: "已核查上游超时并自动退还预占额度。",
+              repliedAt: "2027-01-02T11:35:00Z",
+              shortRefs: ["M8A2F9"],
+            },
+          ],
+        }),
+      );
+      return true;
+    }
+    return false;
+  });
+
+  // Dedicated binary-accurate feedback HTTP capture server so multipart bytes are verified raw.
+  let feedbackPosts: Array<{
+    contentType: string;
+    pluginVersion: string;
+    auth: string;
+    bodyBuf: Uint8Array;
+  }> = [];
+  const fbOrigin = await mock.listen();
+
+  const customFetch: typeof fetch = async (input, init) => {
+    const urlStr = String(input);
+    if (urlStr.endsWith("/api/plugin/feedback") && (init?.method || "GET").toUpperCase() === "POST") {
+      const h = (init?.headers || {}) as Record<string, string>;
+      const rawBody = init?.body;
+      const bodyBuf =
+        typeof rawBody === "string"
+          ? Buffer.from(rawBody, "utf8")
+          : rawBody instanceof Uint8Array
+            ? Buffer.from(rawBody)
+            : Buffer.from("");
+      feedbackPosts.push({
+        contentType: h["content-type"] || "",
+        pluginVersion: h["x-tm-plugin-version"] || "",
+        auth: h.authorization || "",
+        bodyBuf,
+      });
+      if (failNextPost) {
+        return new Response(JSON.stringify({ message: "upstream unavailable" }), {
+          status: 503,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          ticketRef: feedbackPosts.length === 1 ? "FB-1A2B3C" : "FB-9K2M1Q",
+          status: "open",
+          createdAt: "2027-01-02T11:30:01Z",
+          selfDiagnosis: [],
+          attachedShortRefs: ["M8A2F9"],
+        }),
+        { status: 201, headers: { "content-type": "application/json" } },
+      );
+    }
+    return fetch(input, init);
+  };
+
+  const stubCollectorDeps: feedbackCollectorMod.CollectorDeps = {
+    homedir: path.join(os.tmpdir(), "nonexistent-tm-fb-home"),
+    platform: "darwin",
+    arch: "arm64",
+    osRelease: "24.3.0",
+    env: {},
+    hasOrcaCli: () => true,
+    execBinary: async () => ({ ok: true, stdout: JSON.stringify({ ok: true, hasApiKey: true }) }),
+    runOrcaCliJson: async (args) =>
+      args[0] === "--version" ? { ok: true, stdout: "Orca 1.4.320\n" } : { ok: true, stdout: "{}" },
+    probeNetwork: async () => ({
+      proxyEnv: feedbackProbeMod.collectProxyEnv({}),
+      networkProbes: [
+        {
+          host: "www.token-matrix.com",
+          dnsIps: ["104.21.1.1"],
+          ipClass: "public",
+          dnsMs: 12,
+          dnsError: null,
+          tlsOk: true,
+          tlsIssuer: "WE1",
+          tlsSubject: "www.token-matrix.com",
+          tlsMs: 25,
+          tlsError: null,
+          httpsOk: true,
+          httpsStatus: 200,
+          httpsMs: 60,
+          httpsError: null,
+          clockSkewMs: 120,
+        },
+      ],
+    }),
+  };
+
+  const scheduler = createFakeScheduler(Date.parse("2027-01-02T11:30:00Z"), 0.5);
+  workerMod.setWorkerRuntimeForTest({
+    ...scheduler.overrides,
+    feedbackCollectorDeps: stubCollectorDeps,
+    feedbackHttpDeps: { fetchFn: customFetch },
+  });
+
+  const worker = await mountWorker(workerMod, {
+    host: mockHost({
+      settings: { apiOrigin: fbOrigin },
+      secrets: { "wallet.readToken": mock.token },
+    }),
+  });
+
+  try {
+    // 1) Normal /summary poll fires ZERO feedback requests
+    scheduler.fireActiveTimer();
+    await waitFor(() => mock.getStats().summaryCalls === 1, "summary polled once");
+    assert.equal(feedbackPosts.length, 0);
+    assert.equal(capturedFeedbackRequests.length, 0, "/summary poll must NEVER call GET /api/plugin/feedback");
+
+    // 2) On-demand feedback:collect + JSON-only submit (no attachments)
+    const collected1 = (await worker.request("feedback:collect", {
+      includeEnvConfig: true,
+      includeMediaNetwork: true,
+      includeOrcaLogs: true,
+    })) as unknown as FeedbackCollectResult;
+    assert.equal(collected1.ok, true);
+    assert.ok(collected1.draftId.startsWith("fbd_"));
+    assert.ok(collected1.previewBytes < 200 * 1024);
+
+    const submitJsonRes = (await worker.request("feedback:submit", {
+      draftId: collected1.draftId,
+      category: "chat",
+      description: "对话报错 503，附带 sk-should-be-stripped-1234567890",
+      includeEnvConfig: true,
+      includeMediaNetwork: true,
+      includeOrcaLogs: false,
+    })) as unknown as FeedbackSubmitResult;
+    assert.equal(submitJsonRes.ok, true);
+    assert.equal(submitJsonRes.ticketRef, "FB-1A2B3C");
+    assert.equal(feedbackPosts.length, 1);
+    assert.ok(feedbackPosts[0]!.contentType.startsWith("application/json"));
+    assert.equal(feedbackPosts[0]!.pluginVersion, "1.5.0");
+    assert.equal(feedbackPosts[0]!.auth, `Bearer ${mock.token}`);
+    const sentJsonText = new TextDecoder("utf-8").decode(feedbackPosts[0]!.bodyBuf);
+    assert.equal(sentJsonText.includes("sk-should-be-stripped"), false);
+
+    // 3) Chunked attachment staging + multipart/form-data submit
+    const collected2 = (await worker.request("feedback:collect")) as unknown as FeedbackCollectResult;
+    const validWebp = Buffer.from("52494646100000005745425056503820", "hex");
+    const stageRes = (await worker.request("feedback:stageAttachment", {
+      draftId: collected2.draftId,
+      name: "error.webp",
+      base64: validWebp.toString("base64"),
+    })) as unknown as StageAttachmentResult;
+    assert.equal(stageRes.ok, true);
+    assert.equal(stageRes.totalCount, 1);
+
+    const submitMpRes = (await worker.request("feedback:submit", {
+      draftId: collected2.draftId,
+      category: "media",
+      description: "生视频失败",
+      includeEnvConfig: true,
+      includeMediaNetwork: true,
+      includeOrcaLogs: true,
+    })) as unknown as FeedbackSubmitResult;
+    assert.equal(submitMpRes.ok, true);
+    assert.equal(submitMpRes.ticketRef, "FB-9K2M1Q");
+    assert.equal(feedbackPosts.length, 2);
+    assert.ok(feedbackPosts[1]!.contentType.startsWith("multipart/form-data; boundary="));
+    const mpText = new TextDecoder("latin1").decode(feedbackPosts[1]!.bodyBuf);
+    assert.ok(mpText.includes('name="payload"'));
+    assert.ok(mpText.includes('name="attachments"; filename="error.webp"'));
+    assert.ok(mpText.includes("Content-Type: image/webp"));
+
+    // 4) On-demand GET /api/plugin/feedback fetches & merges staff publicReply into local storage
+    const histRes = (await worker.request("feedback:getRecentTickets", {
+      refresh: true,
+    })) as unknown as GetRecentTicketsResult;
+    assert.equal(histRes.ok, true);
+    assert.equal(histRes.remoteSynced, true);
+    assert.equal(capturedFeedbackRequests.length, 1);
+    assert.equal(capturedFeedbackRequests[0]!.pluginVersion, "1.5.0");
+    const repliedTicket = histRes.tickets.find((t) => t.ticketRef === "FB-9K2M1Q");
+    assert.equal(repliedTicket?.publicReply, "已核查上游超时并自动退还预占额度。");
+
+    // 5) Server failure triggers offlineFallbackReady with full redacted payload
+    failNextPost = true;
+    const collected3 = (await worker.request("feedback:collect")) as unknown as FeedbackCollectResult;
+    const failedRes = (await worker.request("feedback:submit", {
+      draftId: collected3.draftId,
+      category: "network",
+      description: "提交失败降级测试",
+      includeEnvConfig: true,
+      includeMediaNetwork: true,
+      includeOrcaLogs: true,
+    })) as unknown as FeedbackSubmitResult;
+    assert.equal(failedRes.ok, false);
+    assert.equal(failedRes.offlineFallbackReady, true);
+    assert.ok(failedRes.finalPayload);
+
+    // 6) Signed-out offline mode still allows collect + returns offlineFallbackReady on submit
+    await worker.request("wallet:signOut");
+    const signedOutCollect = (await worker.request("feedback:collect")) as unknown as FeedbackCollectResult;
+    assert.equal(signedOutCollect.ok, true);
+    assert.equal(signedOutCollect.signedIn, false);
+    const signedOutSubmit = (await worker.request("feedback:submit", {
+      draftId: signedOutCollect.draftId,
+      category: "network",
+      description: "无法登录",
+      includeEnvConfig: true,
+      includeMediaNetwork: true,
+      includeOrcaLogs: true,
+    })) as unknown as FeedbackSubmitResult;
+    assert.equal(signedOutSubmit.ok, false);
+    assert.equal(signedOutSubmit.unauthenticated, true);
+    assert.equal(signedOutSubmit.offlineFallbackReady, true);
+    assert.ok(signedOutSubmit.finalPayload);
+  } finally {
+    await worker.deactivate();
+    workerMod.setWorkerRuntimeForTest(null);
+    mock.close();
+  }
+});
+
+test("v1.5.0 silent self-update compatibility guard: real v1.5.0 bundle passes validateBundleJson() and manifest capabilities/contributes match origin/main byte-for-byte", () => {
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const manifestPath = path.join(rootDir, "orca-plugin.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+    version: string;
+    engines: { orca: string };
+    capabilities: unknown;
+    contributes: unknown;
+  };
+  assert.equal(manifest.version, "1.5.0");
+
+  // 1) Exact byte-level parity of `capabilities` and `contributes` against `origin/main` (zero re-approval risk)
+  const expectedCapabilities = [
+    { kind: "storage:own" },
+    { kind: "settings:own" },
+    { kind: "secrets:own" },
+    { kind: "notifications:show" },
+  ];
+  assert.deepEqual(manifest.capabilities, expectedCapabilities);
+
+  const contributes = manifest.contributes as Record<string, unknown>;
+  assert.deepEqual(
+    Object.keys(contributes).sort(),
+    ["commands", "panels", "settings", "statusBarItems"],
+    "contributes keys must NOT expand (no hooks / mcpServers / etc.)",
+  );
+  assert.deepEqual(
+    (contributes.commands as Array<{ id: string }>).map((c) => c.id),
+    ["wallet.openPanel", "wallet.refresh", "wallet.togglePrivacy", "wallet.signOut"],
+  );
+
+  // 2) Pack real workspace runtime files exactly as `scripts/pack-release.mjs` does and run `validateBundleJson()`
+  const relPaths: string[] = ["orca-plugin.json"];
+  if (fs.existsSync(path.join(rootDir, "tsconfig.json"))) {
+    relPaths.push("tsconfig.json");
+  }
+  const walkRuntime = (subDir: string) => {
+    const absDir = path.join(rootDir, subDir);
+    if (!fs.existsSync(absDir)) return;
+    for (const name of fs.readdirSync(absDir)) {
+      if (name.startsWith(".")) continue;
+      const rel = `${subDir}/${name}`;
+      const abs = path.join(rootDir, rel);
+      const st = fs.lstatSync(abs);
+      if (st.isDirectory()) {
+        walkRuntime(rel);
+      } else if (st.isFile()) {
+        if (subDir.startsWith("src") && /\.(?:test|spec)\.[cm]?[jt]s$/i.test(name)) continue;
+        relPaths.push(rel);
+      }
+    }
+  };
+  walkRuntime("assets");
+  walkRuntime("src");
+  relPaths.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  assert.ok(relPaths.includes("src/feedback/redactor.ts"));
+  assert.ok(relPaths.includes("src/feedback/probe.ts"));
+  assert.ok(relPaths.includes("src/feedback/collector.ts"));
+  assert.ok(relPaths.includes("src/feedback/submit.ts"));
+  assert.ok(relPaths.length <= updaterMod.MAX_BUNDLE_FILES, `file count ${relPaths.length} <= 32`);
+
+  const packedFiles = relPaths.map((relPath) => {
+    const bytes = fs.readFileSync(path.join(rootDir, relPath));
+    return {
+      path: relPath,
+      size: bytes.byteLength,
+      sha256: updaterMod.sha256Hex(bytes),
+      base64: bytes.toString("base64"),
+    };
+  });
+
+  const bundlePayload = {
+    schemaVersion: 1,
+    pluginId: "wallet",
+    version: "1.5.0",
+    minOrca: manifest.engines.orca.replace(/^>=\s*/, ""),
+    publishedAt: "2027-01-02T12:00:00Z",
+    files: packedFiles,
+  };
+  const uncompressed = Buffer.from(JSON.stringify(bundlePayload), "utf8");
+  const compressed = zlib.gzipSync(uncompressed, { level: 9 });
+
+  assert.ok(
+    compressed.byteLength < updaterMod.MAX_BUNDLE_COMPRESSED_BYTES,
+    `compressed v1.5.0 bundle (${compressed.byteLength} B) must stay well under 512 KiB`,
+  );
+
+  // Must pass existing stock `validateBundleJson()` cleanly!
+  const verified = updaterMod.validateBundleJson(uncompressed, "1.5.0", {
+    sha256: updaterMod.sha256Hex(compressed),
+    compressedSize: compressed.byteLength,
+  });
+  assert.equal(verified.version, "1.5.0");
+  assert.equal(verified.files.length, packedFiles.length);
+
+  // 3) Check zero forbidden term ("套餐") across all feedback modules too
+  for (const rel of relPaths) {
+    if (rel.endsWith(".ts") || rel.endsWith(".html") || rel.endsWith(".json")) {
+      const content = fs.readFileSync(path.join(rootDir, rel), "utf8");
+      assert.equal(content.includes("套餐"), false, `${rel} must not contain forbidden term 套餐`);
+    }
+  }
+
+  // 4) Check panel.html feedback drawer markers & exact preview-bytes === transmitted-bytes parity
+  const panelHtml = fs.readFileSync(path.join(rootDir, "src", "panel.html"), "utf8");
+  for (const marker of [
+    'id="btn-feedback"',
+    'id="btn-auth-feedback"',
+    'id="feedback-view"',
+    'id="fb-diag-list"',
+    'id="fb-preview-details"',
+    'id="fb-history-details"',
+    "window.orca.files.saveAs",
+    "feedback:collect",
+    "feedback:stageAttachment",
+    "feedback:removeAttachment",
+    "feedback:submit",
+    "feedback:getRecentTickets",
+  ]) {
+    assert.ok(panelHtml.includes(marker), `panel.html must include ${marker}`);
+  }
+
+  // Extract inline `clientRedactDesc` & `buildClientFeedbackPayload` from panel.html and assert
+  // byte-for-byte identity with Worker's `buildFinalFeedbackPayload` across toggle combinations.
+  const scriptContent = /<script\b[^>]*>([\s\S]*?)<\/script>/i.exec(panelHtml)?.[1] ?? "";
+  const startIdx = scriptContent.indexOf("function clientRedactDesc(");
+  const endIdx = scriptContent.indexOf("function refreshFeedbackPreview(");
+  assert.ok(startIdx >= 0 && endIdx > startIdx, "expected preview builders in panel.html");
+  const previewSnippet = scriptContent.slice(startIdx, endIdx);
+
+  const runPanelPreview = new Function(
+    "feedbackDraft",
+    "feedbackCategory",
+    "feedbackToggles",
+    "descValue",
+    `const $ = () => ({ value: descValue });\n${previewSnippet}\nreturn buildClientFeedbackPayload();`,
+  ) as (
+    draft: unknown,
+    cat: string,
+    toggles: { env: boolean; media: boolean; orca: boolean },
+    desc: string,
+  ) => unknown;
+
+  const sampleBlackbox = {
+    collectedAt: "2027-01-02T12:00:00.000Z",
+    tmMediaEvents: [{ v: 1, short_ref: "M8A2F9", ok: false }],
+    tmMediaSelfCheck: { ok: true, hasApiKey: true },
+    setupLogTail: ["INFO line 1"],
+    setupState: { managedLifecycle: "configured" },
+    configHealth: null,
+    proxyEnv: null,
+    networkProbes: [],
+    orcaStatus: { ok: true },
+    orcaMcpList: { ok: true, count: 1 },
+    orcaPluginList: { ok: true, count: 1 },
+    orcaWalletLogsTail: ["wallet ok"],
+    orcaDaemonErrorsTail: ["ERROR sample"],
+    orcaMemorySummary: { ok: true, rssBytes: 100 },
+    crashpadLatestMtime: "2027-01-02T11:50:00.000Z",
+  };
+  const sampleMeta = {
+    source: "orca_plugin" as const,
+    pluginVersion: "1.5.0",
+    orcaVersion: "1.4.320",
+    os: "darwin",
+    arch: "arm64",
+    osRelease: "24.3.0",
+  };
+  const sampleDraft = {
+    clientMeta: sampleMeta,
+    extractedShortRefs: ["M8A2F9"],
+    fullBlackbox: sampleBlackbox,
+    selfDiagnosis: [],
+  };
+
+  for (const toggles of [
+    { env: true, media: true, orca: true },
+    { env: true, media: true, orca: false },
+    { env: false, media: true, orca: false },
+    { env: true, media: false, orca: true },
+  ]) {
+    const desc = "报错含 sk-proj-Secret1234567890 和 /Users/alice/test.png";
+    const clientPayload = runPanelPreview(sampleDraft, "media", toggles, desc);
+    const workerBuilt = feedbackCollectorMod.buildFinalFeedbackPayload({
+      category: "media",
+      description: desc,
+      clientMeta: sampleMeta,
+      extractedShortRefs: ["M8A2F9"],
+      fullBlackbox: sampleBlackbox,
+      selfDiagnosis: [],
+      includeOptions: {
+        includeEnvConfig: toggles.env,
+        includeMediaNetwork: toggles.media,
+        includeOrcaLogs: toggles.orca,
+      },
+      redactor: feedbackRedactorMod.createRedactor({ homedir: "/Users/other", username: "other" }),
+    });
+    assert.equal(
+      JSON.stringify(clientPayload),
+      workerBuilt.json,
+      `panel preview JSON must match worker transmitted JSON byte-for-byte for ${JSON.stringify(toggles)}`,
+    );
+  }
 });

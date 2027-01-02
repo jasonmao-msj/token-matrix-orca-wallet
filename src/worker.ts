@@ -3,6 +3,31 @@ import http, { type IncomingMessage, type Server } from "node:http";
 import os from "node:os";
 import type { JsonValue } from "orca/host";
 import type { OrcaWorkerApi } from "orca/worker";
+import {
+  buildFinalFeedbackPayload,
+  collectLocalBlackbox,
+  type CollectorDeps,
+} from "./feedback/collector";
+import { createRedactor } from "./feedback/redactor";
+import {
+  ATTACHMENT_TTL_MS,
+  AttachmentStagingStore,
+  fetchRecentTicketsFromServer,
+  mergeRecentTickets,
+  normalizeStoredTickets,
+  STORAGE_FEEDBACK_TICKETS_KEY,
+  submitFeedbackToServer,
+  type FeedbackHttpDeps,
+} from "./feedback/submit";
+import type {
+  FeedbackCategory,
+  FeedbackClientMeta,
+  FeedbackIncludeOptions,
+  FeedbackSubmitResult,
+  LocalBlackbox,
+  RecentFeedbackTicket,
+  SelfDiagnosisItem,
+} from "./feedback/types";
 import { readInstallerHandoff } from "./handoff";
 import {
   colorForModel,
@@ -52,7 +77,7 @@ import {
   stageAndSwapPluginDir,
 } from "./updater";
 
-const PLUGIN_VERSION = "1.4.0";
+const PLUGIN_VERSION = "1.5.0";
 const PENDING_UPDATE_TTL_MS = 5 * 60 * 1000;
 const APPLYING_UPDATE_FALLBACK_RESET_MS = 20_000;
 const DETACHED_RELOAD_DELAY_MS = 60;
@@ -101,6 +126,8 @@ export interface WorkerRuntimeOverrides {
   scheduleDetachedReload?: (fn: () => void, delayMs: number) => void;
   setPollTimeout?: (fn: () => void, delayMs: number) => unknown;
   clearPollTimeout?: (handle: unknown) => void;
+  feedbackCollectorDeps?: CollectorDeps;
+  feedbackHttpDeps?: FeedbackHttpDeps;
 }
 
 interface WorkerRuntimeDeps {
@@ -116,6 +143,8 @@ interface WorkerRuntimeDeps {
   scheduleDetachedReload: (fn: () => void, delayMs: number) => void;
   setPollTimeout: (fn: () => void, delayMs: number) => unknown;
   clearPollTimeout: (handle: unknown) => void;
+  feedbackCollectorDeps?: CollectorDeps;
+  feedbackHttpDeps?: FeedbackHttpDeps;
 }
 
 const activeAuxTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -159,6 +188,8 @@ export function setWorkerRuntimeForTest(overrides: WorkerRuntimeOverrides | null
       overrides.scheduleDetachedReload ?? DEFAULT_RUNTIME_DEPS.scheduleDetachedReload,
     setPollTimeout: overrides.setPollTimeout ?? DEFAULT_RUNTIME_DEPS.setPollTimeout,
     clearPollTimeout: overrides.clearPollTimeout ?? DEFAULT_RUNTIME_DEPS.clearPollTimeout,
+    feedbackCollectorDeps: overrides.feedbackCollectorDeps,
+    feedbackHttpDeps: overrides.feedbackHttpDeps,
   };
 }
 
@@ -1450,6 +1481,57 @@ function stopPolling(): void {
   }
 }
 
+interface FeedbackDraftEntry {
+  draftId: string;
+  createdAtMs: number;
+  clientMeta: FeedbackClientMeta;
+  extractedShortRefs: string[];
+  fullBlackbox: LocalBlackbox;
+  selfDiagnosis: SelfDiagnosisItem[];
+}
+
+const VALID_FEEDBACK_CATEGORIES: ReadonlySet<FeedbackCategory> = new Set([
+  "media",
+  "chat",
+  "mcp",
+  "setup",
+  "billing",
+  "network",
+  "orca",
+  "other",
+]);
+
+const MAX_FEEDBACK_DRAFTS = 4;
+const feedbackDrafts = new Map<string, FeedbackDraftEntry>();
+const feedbackAttachmentStore = new AttachmentStagingStore(() => runtimeDeps.now());
+
+function pruneFeedbackDrafts(): void {
+  const cutoff = runtimeDeps.now() - ATTACHMENT_TTL_MS;
+  for (const [id, entry] of feedbackDrafts.entries()) {
+    if (entry.createdAtMs < cutoff) {
+      feedbackDrafts.delete(id);
+    }
+  }
+  while (feedbackDrafts.size > MAX_FEEDBACK_DRAFTS) {
+    const oldestKey = feedbackDrafts.keys().next().value;
+    if (!oldestKey) break;
+    feedbackDrafts.delete(oldestKey);
+    feedbackAttachmentStore.clearDraft(oldestKey);
+  }
+}
+
+function normalizeFeedbackCategory(raw: string): FeedbackCategory {
+  const k = raw.trim().toLowerCase() as FeedbackCategory;
+  return VALID_FEEDBACK_CATEGORIES.has(k) ? k : "other";
+}
+
+function trackFeedbackController(ctrl: AbortController): () => void {
+  activeControllers.add(ctrl);
+  return () => {
+    activeControllers.delete(ctrl);
+  };
+}
+
 export function deactivate(): void {
   workerDeactivated = true;
   stopPolling();
@@ -1459,6 +1541,8 @@ export function deactivate(): void {
   activeAuxTimers.clear();
   abortActiveRequests();
   teardownPendingAuth();
+  feedbackDrafts.clear();
+  feedbackAttachmentStore.clearAll();
   resetPanelOpenCacheForTest();
 }
 
@@ -2949,6 +3033,192 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     cache = { ...cache, ignoredUpdateVersion: version || null };
     const next = await emitCurrent(true);
     return next as unknown as JsonValue;
+  });
+
+  // On-demand One-Click Feedback RPC handlers (strictly user-initiated; NEVER polled).
+  const readLocalTickets = async (): Promise<RecentFeedbackTicket[]> => {
+    const raw = await orca.storage.get(STORAGE_FEEDBACK_TICKETS_KEY).catch(() => undefined);
+    return normalizeStoredTickets(raw);
+  };
+
+  const writeLocalTickets = async (tickets: RecentFeedbackTicket[]): Promise<void> => {
+    await orca.storage
+      .set(STORAGE_FEEDBACK_TICKETS_KEY, tickets as unknown as JsonValue)
+      .catch(() => {});
+  };
+
+  const effectiveCollectorDeps = (): CollectorDeps => ({
+    now: runtimeDeps.now,
+    pluginVersion: PLUGIN_VERSION,
+    runOrcaCliJson: runtimeDeps.runOrcaCliJson,
+    ...(runtimeDeps.feedbackCollectorDeps ?? {}),
+  });
+
+  orca.panels.handle("feedback:collect", async (input): Promise<JsonValue> => {
+    const rec = asRecord(input);
+    const includeOptions: Partial<FeedbackIncludeOptions> = {
+      includeEnvConfig: rec.includeEnvConfig !== false,
+      includeMediaNetwork: rec.includeMediaNetwork !== false,
+      includeOrcaLogs: rec.includeOrcaLogs !== false,
+    };
+    apiOrigin = await readEffectiveApiOrigin();
+    const collected = await collectLocalBlackbox({
+      walletState: buildSummary(),
+      signedIn: Boolean(accessToken),
+      apiOrigin,
+      includeOptions,
+      deps: effectiveCollectorDeps(),
+    });
+    pruneFeedbackDrafts();
+    feedbackDrafts.set(collected.draftId, {
+      draftId: collected.draftId,
+      createdAtMs: runtimeDeps.now(),
+      clientMeta: collected.clientMeta,
+      extractedShortRefs: collected.extractedShortRefs,
+      fullBlackbox: collected.fullBlackbox,
+      selfDiagnosis: collected.selfDiagnosis,
+    });
+    pruneFeedbackDrafts();
+    return collected as unknown as JsonValue;
+  });
+
+  orca.panels.handle("feedback:stageAttachment", (input): JsonValue => {
+    const rec = asRecord(input);
+    const res = feedbackAttachmentStore.stage({
+      draftId: asString(rec.draftId),
+      name: asString(rec.name),
+      base64: asString(rec.base64),
+    });
+    return res as unknown as JsonValue;
+  });
+
+  orca.panels.handle("feedback:removeAttachment", (input): JsonValue => {
+    const rec = asRecord(input);
+    const res = feedbackAttachmentStore.remove(asString(rec.draftId), asString(rec.attachmentId));
+    return res as unknown as JsonValue;
+  });
+
+  orca.panels.handle("feedback:submit", async (input): Promise<JsonValue> => {
+    const rec = asRecord(input);
+    const draftId = asString(rec.draftId).trim();
+    const category = normalizeFeedbackCategory(asString(rec.category));
+    const description = asString(rec.description).trim().slice(0, 1000);
+    const includeOptions: FeedbackIncludeOptions = {
+      includeEnvConfig: rec.includeEnvConfig !== false,
+      includeMediaNetwork: rec.includeMediaNetwork !== false,
+      includeOrcaLogs: rec.includeOrcaLogs !== false,
+    };
+
+    pruneFeedbackDrafts();
+    let draft = draftId ? feedbackDrafts.get(draftId) ?? null : null;
+    if (!draft) {
+      apiOrigin = await readEffectiveApiOrigin();
+      const fresh = await collectLocalBlackbox({
+        walletState: buildSummary(),
+        signedIn: Boolean(accessToken),
+        apiOrigin,
+        includeOptions,
+        deps: effectiveCollectorDeps(),
+      });
+      draft = {
+        draftId: draftId || fresh.draftId,
+        createdAtMs: runtimeDeps.now(),
+        clientMeta: fresh.clientMeta,
+        extractedShortRefs: fresh.extractedShortRefs,
+        fullBlackbox: fresh.fullBlackbox,
+        selfDiagnosis: fresh.selfDiagnosis,
+      };
+    }
+
+    const collectorDeps = effectiveCollectorDeps();
+    const redactor = createRedactor({
+      homedir: collectorDeps.homedir,
+      username: collectorDeps.username,
+    });
+    const built = buildFinalFeedbackPayload({
+      category,
+      description,
+      clientMeta: draft.clientMeta,
+      extractedShortRefs: draft.extractedShortRefs,
+      fullBlackbox: draft.fullBlackbox,
+      selfDiagnosis: draft.selfDiagnosis,
+      includeOptions,
+      redactor,
+    });
+
+    if (!accessToken) {
+      const offlineRes: FeedbackSubmitResult = {
+        ok: false,
+        unauthenticated: true,
+        offlineFallbackReady: true,
+        error: "当前未登录，请导出脱敏诊断包发送给客服，或先登录后一键提交。",
+        finalPayload: built.payload,
+        finalPayloadBytes: built.bytes,
+      };
+      return offlineRes as unknown as JsonValue;
+    }
+
+    const attachments = feedbackAttachmentStore.getAttachments(draft.draftId);
+    const submitRes = await submitFeedbackToServer({
+      apiOrigin,
+      accessToken,
+      pluginVersion: PLUGIN_VERSION,
+      payload: built.payload,
+      payloadJson: built.json,
+      attachments,
+      deps: {
+        ...(runtimeDeps.feedbackHttpDeps ?? {}),
+        trackController: trackFeedbackController,
+      },
+    });
+
+    if (submitRes.ok && submitRes.ticketRef) {
+      feedbackAttachmentStore.clearDraft(draft.draftId);
+      feedbackDrafts.delete(draft.draftId);
+      const localTickets = await readLocalTickets();
+      const newEntry: RecentFeedbackTicket = {
+        ticketRef: submitRes.ticketRef,
+        category,
+        status: submitRes.status ?? "open",
+        createdAt: submitRes.createdAt ?? new Date(runtimeDeps.now()).toISOString(),
+        publicReply: null,
+        repliedAt: null,
+        shortRefs: submitRes.attachedShortRefs ?? built.payload.shortRefs,
+        ...(built.payload.description
+          ? { descriptionPreview: built.payload.description.slice(0, 80) }
+          : {}),
+      };
+      await writeLocalTickets(mergeRecentTickets([newEntry], localTickets));
+    }
+
+    return submitRes as unknown as JsonValue;
+  });
+
+  orca.panels.handle("feedback:getRecentTickets", async (input): Promise<JsonValue> => {
+    const rec = asRecord(input);
+    const refresh = rec.refresh !== false;
+    const localTickets = await readLocalTickets();
+    if (!refresh || !accessToken) {
+      return {
+        ok: true,
+        tickets: localTickets,
+        remoteSynced: false,
+      } as unknown as JsonValue;
+    }
+    const res = await fetchRecentTicketsFromServer({
+      apiOrigin,
+      accessToken,
+      pluginVersion: PLUGIN_VERSION,
+      localTickets,
+      deps: {
+        ...(runtimeDeps.feedbackHttpDeps ?? {}),
+        trackController: trackFeedbackController,
+      },
+    });
+    if (res.remoteSynced) {
+      await writeLocalTickets(res.tickets);
+    }
+    return res as unknown as JsonValue;
   });
 
   // Commands (accessible via Command Palette and Status Bar)
