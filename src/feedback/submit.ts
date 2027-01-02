@@ -326,7 +326,7 @@ export async function submitFeedbackToServer(params: {
         ok: false,
         authExpired: true,
         offlineFallbackReady: true,
-        error: "登录授权已失效，请重新登录后提交，或先导出脱敏诊断包。",
+        error: "登录已失效，请重新登录后重试",
         finalPayload: params.payload,
         finalPayloadBytes: Buffer.byteLength(params.payloadJson, "utf8"),
       };
@@ -339,8 +339,8 @@ export async function submitFeedbackToServer(params: {
         retryAfterSec,
         offlineFallbackReady: true,
         error: retryAfterSec
-          ? `提交过于频繁，请 ${retryAfterSec} 秒后重试，或先导出脱敏诊断包。`
-          : "提交过于频繁，请稍后重试，或先导出脱敏诊断包。",
+          ? `提交过于频繁，请 ${retryAfterSec} 秒后再试`
+          : "提交过于频繁，请稍后再试",
         finalPayload: params.payload,
         finalPayloadBytes: Buffer.byteLength(params.payloadJson, "utf8"),
       };
@@ -364,7 +364,7 @@ export async function submitFeedbackToServer(params: {
         error:
           data.message ||
           data.statusMessage ||
-          `服务暂时不可用（HTTP ${res.status}），可先导出脱敏诊断包发送给客服。`,
+          "暂时无法连接服务，可先保存诊断文件",
         finalPayload: params.payload,
         finalPayloadBytes: Buffer.byteLength(params.payloadJson, "utf8"),
       };
@@ -386,8 +386,8 @@ export async function submitFeedbackToServer(params: {
       ok: false,
       offlineFallbackReady: true,
       error: isAbort
-        ? "提交超时（20 秒），请导出脱敏诊断包或复制摘要联系客服。"
-        : "网络连接失败，无法直连提交。请导出脱敏诊断包或复制摘要联系客服。",
+        ? "提交超时，可稍后重试或保存诊断文件"
+        : "网络连接失败，可先保存诊断文件",
       finalPayload: params.payload,
       finalPayloadBytes: Buffer.byteLength(params.payloadJson, "utf8"),
     };

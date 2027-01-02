@@ -5138,15 +5138,16 @@ test("v1.5.0 silent self-update compatibility guard: real v1.5.0 bundle passes v
     }
   }
 
-  // 4) Check panel.html feedback drawer markers & exact preview-bytes === transmitted-bytes parity
+  // 4) Check panel.html minimal 3-block feedback drawer markers & exact payload parity
   const panelHtml = fs.readFileSync(path.join(rootDir, "src", "panel.html"), "utf8");
   for (const marker of [
     'id="btn-feedback"',
     'id="btn-auth-feedback"',
     'id="feedback-view"',
-    'id="fb-diag-list"',
-    'id="fb-preview-details"',
-    'id="fb-history-details"',
+    'id="fb-diag-box"',
+    'id="btn-fb-diag-toggle"',
+    'id="btn-fb-submit"',
+    'id="fb-history-wrap"',
     "window.orca.files.saveAs",
     "feedback:collect",
     "feedback:stageAttachment",
@@ -5155,6 +5156,9 @@ test("v1.5.0 silent self-update compatibility guard: real v1.5.0 bundle passes v
     "feedback:getRecentTickets",
   ]) {
     assert.ok(panelHtml.includes(marker), `panel.html must include ${marker}`);
+  }
+  for (const clutter of ["透明附带数据", "预览完整发送内容", "脱敏诊断包", "所见即所发"]) {
+    assert.equal(panelHtml.includes(clutter), false, `panel.html must stay minimal without "${clutter}"`);
   }
 
   // Extract inline `clientRedactDesc` & `buildClientFeedbackPayload` from panel.html and assert
