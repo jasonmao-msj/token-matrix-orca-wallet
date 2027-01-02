@@ -126,6 +126,30 @@ export interface ConfigHealthSummary {
   installerDetected?: boolean;
 }
 
+export interface OrcaSessionOption {
+  orcaSessionId: string;
+  agent: string;
+  agentLabel: string;
+  title: string;
+  state: string | null;
+  updatedAtMs: number | null;
+}
+
+export interface SelectedSessionSnapshot {
+  orcaSessionId: string;
+  agent: string;
+  title: string;
+  state: string | null;
+  updatedAtMs: number | null;
+  entries: Array<{
+    kind: string;
+    role?: string;
+    name?: string;
+    state?: string;
+    text?: string;
+  }>;
+}
+
 export interface LocalBlackbox {
   collectedAt: string;
   tmMediaEvents: TmMediaBlackboxEvent[];
@@ -142,6 +166,7 @@ export interface LocalBlackbox {
   orcaDaemonErrorsTail: string[];
   orcaMemorySummary: Record<string, unknown> | null;
   crashpadLatestMtime: string | null;
+  selectedSession?: SelectedSessionSnapshot | null;
 }
 
 export interface FeedbackClientMeta {
@@ -177,6 +202,7 @@ export interface FeedbackCollectResult {
     httpStatus?: number | null;
     errorCode?: string | null;
   } | null;
+  recentSessions?: OrcaSessionOption[];
   selfDiagnosis: SelfDiagnosisItem[];
   clientMeta: FeedbackClientMeta;
   fullBlackbox: LocalBlackbox;

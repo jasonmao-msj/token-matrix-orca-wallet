@@ -4812,6 +4812,48 @@ test("feedback collector & diagnoseLocally: isolated tmpdir collection never rea
     });
     assert.equal(failLaunch.ok, false);
     assert.equal(failLaunch.fallbackUrl, "https://www.token-matrix.com/#download");
+
+    // Verify Orca session listing + on-demand selected session redaction
+    const redactor = feedbackRedactorMod.createRedactor({ homedir: "/Users/alice", username: "alice" });
+    const sessions = feedbackCollectorMod.summarizeOrcaAgentSessions(
+      {
+        result: {
+          agents: [
+            { orcaSessionId: "orca_session_id:s1", agent: "codex", title: "修复 /Users/alice/app 报错 sk-live-secret123456", state: "done", updatedAt: 1000 },
+            { orcaSessionId: "orca_session_id:s2", agent: "omp", title: "生视频失败", state: "done", updatedAt: 2000 },
+          ],
+        },
+      },
+      redactor,
+    );
+    assert.equal(sessions.length, 2);
+    assert.equal(sessions[0]?.orcaSessionId, "orca_session_id:s2");
+    assert.equal(sessions[0]?.agentLabel, "Orca");
+    assert.equal(sessions[1]?.agentLabel, "Codex");
+    assert.equal(sessions[1]?.title.includes("sk-live-secret123456"), false);
+    assert.equal(sessions[1]?.title.includes("/Users/alice"), false);
+
+    const snap = await feedbackCollectorMod.readSelectedOrcaSessionSnapshot({
+      sessionOption: sessions[1]!,
+      redactor,
+      runCli: async () => ({
+        ok: true,
+        stdout: JSON.stringify({
+          result: {
+            state: "done",
+            entries: [
+              { kind: "tool", name: "media_generate", state: "error" },
+              { kind: "message", role: "assistant", text: "任务 #M8A2F9 失败，sk-proj-LeakedSecret999 在 /Users/alice/demo" },
+            ],
+          },
+        }),
+      }),
+    });
+    assert.ok(snap);
+    assert.equal(snap.entries.length, 2);
+    assert.equal(snap.entries[1]?.text?.includes("sk-proj-LeakedSecret999"), false);
+    assert.equal(snap.entries[1]?.text?.includes("/Users/alice"), false);
+    assert.ok(snap.entries[1]?.text?.includes("#M8A2F9"));
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
@@ -5227,7 +5269,9 @@ test("v1.5.0 silent self-update compatibility guard: real v1.5.0 bundle passes v
     'id="feedback-view"',
     'id="fb-diag-box"',
     'id="btn-fb-diag-toggle"',
+    'id="fb-session-select"',
     'id="btn-fb-submit"',
+    "打开安装助手自动修复",
     'id="fb-history-wrap"',
     "window.orca.files.saveAs",
     "feedback:collect",

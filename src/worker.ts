@@ -7,6 +7,7 @@ import {
   buildFinalFeedbackPayload,
   collectLocalBlackbox,
   launchLocalInstallerApp,
+  readSelectedOrcaSessionSnapshot,
   type CollectorDeps,
 } from "./feedback/collector";
 import { createRedactor } from "./feedback/redactor";
@@ -26,6 +27,7 @@ import type {
   FeedbackIncludeOptions,
   FeedbackSubmitResult,
   LocalBlackbox,
+  OrcaSessionOption,
   RecentFeedbackTicket,
   SelfDiagnosisItem,
 } from "./feedback/types";
@@ -1487,6 +1489,7 @@ interface FeedbackDraftEntry {
   createdAtMs: number;
   clientMeta: FeedbackClientMeta;
   extractedShortRefs: string[];
+  recentSessions: OrcaSessionOption[];
   fullBlackbox: LocalBlackbox;
   selfDiagnosis: SelfDiagnosisItem[];
 }
@@ -3076,6 +3079,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       createdAtMs: runtimeDeps.now(),
       clientMeta: collected.clientMeta,
       extractedShortRefs: collected.extractedShortRefs,
+      recentSessions: collected.recentSessions ?? [],
       fullBlackbox: collected.fullBlackbox,
       selfDiagnosis: collected.selfDiagnosis,
     });
@@ -3104,6 +3108,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const draftId = asString(rec.draftId).trim();
     const category = normalizeFeedbackCategory(asString(rec.category));
     const description = asString(rec.description).trim().slice(0, 1000);
+    const selectedSessionId = asString(rec.selectedSessionId).trim();
     const includeOptions: FeedbackIncludeOptions = {
       includeEnvConfig: rec.includeEnvConfig !== false,
       includeMediaNetwork: rec.includeMediaNetwork !== false,
@@ -3126,6 +3131,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         createdAtMs: runtimeDeps.now(),
         clientMeta: fresh.clientMeta,
         extractedShortRefs: fresh.extractedShortRefs,
+        recentSessions: fresh.recentSessions ?? [],
         fullBlackbox: fresh.fullBlackbox,
         selfDiagnosis: fresh.selfDiagnosis,
       };
@@ -3136,12 +3142,40 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       homedir: collectorDeps.homedir,
       username: collectorDeps.username,
     });
+
+    let effectiveBlackbox = draft.fullBlackbox;
+    let effectiveShortRefs = draft.extractedShortRefs.slice();
+    if (selectedSessionId) {
+      const chosen = draft.recentSessions.find((s) => s.orcaSessionId === selectedSessionId);
+      if (chosen) {
+        const snapshot = await readSelectedOrcaSessionSnapshot({
+          sessionOption: chosen,
+          runCli: collectorDeps.runOrcaCliJson,
+          redactor,
+        });
+        if (snapshot) {
+          effectiveBlackbox = { ...draft.fullBlackbox, selectedSession: snapshot };
+          // Also pick up any #short_ref mentioned in the chosen session's recent turns.
+          const refRe = /#([0-9A-HJKMNP-TV-Z]{6})\b/g;
+          for (const entry of snapshot.entries) {
+            if (!entry.text) continue;
+            for (const m of entry.text.matchAll(refRe)) {
+              const code = m[1];
+              if (code && !effectiveShortRefs.includes(code)) {
+                effectiveShortRefs.push(code);
+              }
+            }
+          }
+        }
+      }
+    }
+
     const built = buildFinalFeedbackPayload({
       category,
       description,
       clientMeta: draft.clientMeta,
-      extractedShortRefs: draft.extractedShortRefs,
-      fullBlackbox: draft.fullBlackbox,
+      extractedShortRefs: effectiveShortRefs,
+      fullBlackbox: effectiveBlackbox,
       selfDiagnosis: draft.selfDiagnosis,
       includeOptions,
       redactor,

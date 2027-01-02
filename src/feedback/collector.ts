@@ -27,7 +27,9 @@ import type {
   LiveClientConfigHealth,
   LocalBlackbox,
   NetworkProbeResult,
+  OrcaSessionOption,
   ProxyEnvSummary,
+  SelectedSessionSnapshot,
   SelfDiagnosisItem,
   TmMediaBlackboxEvent,
 } from "./types";
@@ -1410,6 +1412,123 @@ export function diagnoseLocally(
   };
 }
 
+const MAX_SESSION_OPTIONS = 20;
+const MAX_SESSION_READ_ENTRIES = 8;
+const MAX_SESSION_ENTRY_TEXT_CHARS = 600;
+
+function formatOrcaAgentLabel(rawAgent: string): string {
+  const norm = rawAgent.trim().toLowerCase();
+  if (norm === "claude") return "Claude";
+  if (norm === "codex") return "Codex";
+  if (norm === "omp") return "Orca";
+  if (norm === "grok") return "Grok";
+  if (norm === "antigravity" || norm === "agy") return "Antigravity";
+  if (norm === "gemini") return "Gemini";
+  return rawAgent.trim() || "其他";
+}
+
+export function summarizeOrcaAgentSessions(
+  raw: Record<string, unknown> | null,
+  redactor: Redactor,
+): OrcaSessionOption[] {
+  if (!raw) return [];
+  const res = (raw.result && typeof raw.result === "object"
+    ? raw.result
+    : raw) as Record<string, unknown>;
+  const list = Array.isArray(res.agents) ? res.agents : [];
+  const out: OrcaSessionOption[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.orcaSessionId === "string" ? obj.orcaSessionId.trim() : "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const agent = typeof obj.agent === "string" ? obj.agent.trim().toLowerCase() : "other";
+    const rawTitle = typeof obj.title === "string" ? obj.title.trim() : "";
+    const title = rawTitle
+      ? redactor.redactString(rawTitle).replace(/\s+/g, " ").slice(0, 64)
+      : "未命名会话";
+    const state = typeof obj.state === "string" && obj.state.trim() ? obj.state.trim() : null;
+    const updatedAtMs =
+      typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt) ? obj.updatedAt : null;
+    out.push({
+      orcaSessionId: id,
+      agent,
+      agentLabel: formatOrcaAgentLabel(agent),
+      title,
+      state,
+      updatedAtMs,
+    });
+  }
+  out.sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0));
+  return out.slice(0, MAX_SESSION_OPTIONS);
+}
+
+export async function readSelectedOrcaSessionSnapshot(params: {
+  sessionOption: OrcaSessionOption;
+  runCli?: (
+    args: readonly string[],
+    options?: { timeoutMs?: number },
+  ) => Promise<{ ok: boolean; stdout: string }>;
+  redactor: Redactor;
+}): Promise<SelectedSessionSnapshot | null> {
+  const runCli = params.runCli ?? runOrcaCliJson;
+  const sid = params.sessionOption.orcaSessionId.trim();
+  if (!sid || !/^[A-Za-z0-9:._-]{4,128}$/.test(sid)) return null;
+  const out = await withHardCap(
+    runCli(["agent", "read", sid, "--limit", String(MAX_SESSION_READ_ENTRIES), "--json"], {
+      timeoutMs: 2_000,
+    }),
+    2_200,
+    { ok: false, stdout: "" },
+  );
+  const parsed = out.ok ? parseJsonSafe(out.stdout) : null;
+  const res =
+    parsed && parsed.result && typeof parsed.result === "object"
+      ? (parsed.result as Record<string, unknown>)
+      : parsed;
+  const rawEntries = res && Array.isArray(res.entries) ? res.entries : [];
+  const entries: SelectedSessionSnapshot["entries"] = [];
+  for (const rawEntry of rawEntries.slice(-MAX_SESSION_READ_ENTRIES)) {
+    if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) continue;
+    const e = rawEntry as Record<string, unknown>;
+    const kind = typeof e.kind === "string" && e.kind.trim() ? e.kind.trim().slice(0, 24) : "entry";
+    const entry: SelectedSessionSnapshot["entries"][number] = { kind };
+    if (typeof e.role === "string" && e.role.trim()) {
+      entry.role = e.role.trim().slice(0, 24);
+    }
+    if (typeof e.name === "string" && e.name.trim()) {
+      entry.name = params.redactor.redactString(e.name.trim()).slice(0, 80);
+    }
+    if (typeof e.state === "string" && e.state.trim()) {
+      entry.state = e.state.trim().slice(0, 24);
+    }
+    const rawText =
+      typeof e.text === "string"
+        ? e.text
+        : typeof e.error === "string"
+          ? e.error
+          : "";
+    if (rawText.trim()) {
+      entry.text = params.redactor
+        .redactString(rawText.trim())
+        .slice(0, MAX_SESSION_ENTRY_TEXT_CHARS);
+    }
+    entries.push(entry);
+  }
+  return {
+    orcaSessionId: sid,
+    agent: params.sessionOption.agent,
+    title: params.redactor.redactString(params.sessionOption.title).slice(0, 64),
+    state:
+      (res && typeof res.state === "string" && res.state.trim()) ||
+      params.sessionOption.state,
+    updatedAtMs: params.sessionOption.updatedAtMs,
+    entries,
+  };
+}
+
 // Applies the user's 3 transparent privacy toggles identically for preview, offline export, and submit.
 export function applyIncludeOptionsToBlackbox(
   full: LocalBlackbox,
@@ -1431,6 +1550,7 @@ export function applyIncludeOptionsToBlackbox(
     orcaDaemonErrorsTail: options.includeOrcaLogs ? full.orcaDaemonErrorsTail : [],
     orcaMemorySummary: options.includeOrcaLogs ? full.orcaMemorySummary : null,
     crashpadLatestMtime: options.includeOrcaLogs ? full.crashpadLatestMtime : null,
+    ...(full.selectedSession ? { selectedSession: full.selectedSession } : {}),
   };
 }
 
@@ -1558,6 +1678,11 @@ export async function collectLocalBlackbox(params: {
       CLI_PROBE_TIMEOUT_MS,
       emptyCli,
     ),
+    withHardCap(
+      runCli(["agent", "list", "--json"], { timeoutMs: CLI_PROBE_TIMEOUT_MS }),
+      CLI_PROBE_TIMEOUT_MS,
+      emptyCli,
+    ),
   ]);
 
   const [
@@ -1569,8 +1694,10 @@ export async function collectLocalBlackbox(params: {
     orcaPluginsOut,
     orcaWalletLogsOut,
     orcaMemOut,
+    orcaAgentsOut,
   ] = await withHardCap(asyncTasks, COLLECT_TOTAL_TIMEOUT_MS, [
     { proxyEnv: null as unknown as ProxyEnvSummary, networkProbes: [] },
+    emptyCli,
     emptyCli,
     emptyCli,
     emptyCli,
@@ -1594,6 +1721,7 @@ export async function collectLocalBlackbox(params: {
   const orcaPluginList = summarizeOrcaPluginList(parseJsonSafe(orcaPluginsOut.stdout), redactor);
   const orcaWalletLogsTail = extractWalletLogLines(orcaWalletLogsOut.stdout, redactor);
   const orcaMemorySummary = summarizeOrcaMemory(parseJsonSafe(orcaMemOut.stdout));
+  const recentSessions = summarizeOrcaAgentSessions(parseJsonSafe(orcaAgentsOut.stdout), redactor);
 
   const collectedAt = new Date(startedAt).toISOString();
   const clientMeta: FeedbackClientMeta = {
@@ -1665,6 +1793,7 @@ export async function collectLocalBlackbox(params: {
     suggestedCategory: diag.suggestedCategory,
     extractedShortRefs: diag.extractedShortRefs,
     recentMediaHint: diag.recentMediaHint,
+    recentSessions,
     selfDiagnosis: diag.selfDiagnosis,
     clientMeta: fullBudgeted.payload.clientMeta,
     fullBlackbox: fullBudgeted.payload.localBlackbox,
