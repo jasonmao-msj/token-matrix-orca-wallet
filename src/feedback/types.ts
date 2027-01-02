@@ -23,6 +23,7 @@ export interface SelfDiagnosisItem {
   title: string;
   detail: string;
   actionLabel?: string;
+  actionType?: "url" | "open_installer";
   actionUrl?: string;
 }
 
@@ -122,6 +123,7 @@ export interface ConfigHealthSummary {
   grok: LiveClientConfigHealth;
   tmMediaPath: string | null;
   orcaCliFound: boolean;
+  installerDetected?: boolean;
 }
 
 export interface LocalBlackbox {

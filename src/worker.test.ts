@@ -4731,6 +4731,87 @@ test("feedback collector & diagnoseLocally: isolated tmpdir collection never rea
       nowMs,
     );
     assert.ok(zeroPaygDiag.selfDiagnosis.some((d) => d.code === "balance_zero"));
+
+    // Core hosts healthy + media.token-matrix.com Fake-IP failure must warn as media_host_unreachable, NOT network_fake_ip_tls
+    const mediaOnlyBlackbox = {
+      ...collected.fullBlackbox,
+      configHealth: collected.fullBlackbox.configHealth
+        ? { ...collected.fullBlackbox.configHealth, installerDetected: true }
+        : null,
+      networkProbes: [
+        {
+          host: "www.token-matrix.com",
+          dnsIps: ["1.2.3.4"],
+          ipClass: "public" as const,
+          dnsMs: 12,
+          dnsError: null,
+          tlsOk: true,
+          tlsIssuer: "Cloudflare",
+          tlsSubject: "token-matrix.com",
+          tlsMs: 30,
+          tlsError: null,
+          httpsOk: true,
+          httpsStatus: 200,
+          httpsMs: 45,
+          httpsError: null,
+          clockSkewMs: 100,
+        },
+        {
+          host: "media.token-matrix.com",
+          dnsIps: ["198.18.0.5"],
+          ipClass: "fake_ip" as const,
+          dnsMs: 2,
+          dnsError: null,
+          tlsOk: false,
+          tlsIssuer: null,
+          tlsSubject: null,
+          tlsMs: 10,
+          tlsError: "ECONNRESET",
+          httpsOk: false,
+          httpsStatus: null,
+          httpsMs: 12,
+          httpsError: "ECONNRESET",
+          clockSkewMs: null,
+        },
+      ],
+    };
+    const mediaOnlyDiag = feedbackCollectorMod.diagnoseLocally(
+      mediaOnlyBlackbox,
+      walletState,
+      collected.clientMeta,
+      nowMs,
+    );
+    assert.equal(mediaOnlyDiag.selfDiagnosis.some((d) => d.code === "network_fake_ip_tls"), false);
+    const mediaWarn = mediaOnlyDiag.selfDiagnosis.find((d) => d.code === "media_host_unreachable");
+    assert.ok(mediaWarn);
+    assert.equal(mediaWarn.severity, "warn");
+    const staleProxyItem = mediaOnlyDiag.selfDiagnosis.find((d) => d.code === "stale_proxy_managed");
+    assert.equal(staleProxyItem?.actionLabel, "打开安装助手");
+    assert.equal(staleProxyItem?.actionType, "open_installer");
+
+    // Verify native installer launcher prefers bundle ID on macOS and falls back to /#download cleanly
+    const calls: Array<{ cmd: string; args: readonly string[] }> = [];
+    const okLaunch = await feedbackCollectorMod.launchLocalInstallerApp({
+      apiOrigin: "https://www.token-matrix.com",
+      platform: "darwin",
+      homedir: tmpHome,
+      execBinary: async (cmd, args) => {
+        calls.push({ cmd, args });
+        return { ok: true, stdout: "" };
+      },
+    });
+    assert.equal(okLaunch.ok, true);
+    assert.equal(okLaunch.method, "native");
+    assert.deepEqual(calls[0], { cmd: "open", args: ["-b", "com.tokenmatrix.setup"] });
+
+    const failLaunch = await feedbackCollectorMod.launchLocalInstallerApp({
+      apiOrigin: "https://www.token-matrix.com",
+      platform: "darwin",
+      homedir: tmpHome,
+      execBinary: async () => ({ ok: false, stdout: "" }),
+    });
+    assert.equal(failLaunch.ok, false);
+    assert.equal(failLaunch.fallbackUrl, "https://www.token-matrix.com/#download");
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
@@ -5153,6 +5234,7 @@ test("v1.5.0 silent self-update compatibility guard: real v1.5.0 bundle passes v
     "feedback:stageAttachment",
     "feedback:removeAttachment",
     "feedback:submit",
+    "feedback:openInstaller",
     "feedback:getRecentTickets",
   ]) {
     assert.ok(panelHtml.includes(marker), `panel.html must include ${marker}`);

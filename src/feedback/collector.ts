@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -65,9 +65,137 @@ export interface CollectorDeps {
     timeoutMs: number,
   ) => Promise<{ ok: boolean; stdout: string; stderr?: string }>;
   hasOrcaCli?: () => boolean;
+  detectInstaller?: () => boolean;
   probeNetwork?: (
     deps: ProbeDeps,
   ) => Promise<{ proxyEnv: ProxyEnvSummary; networkProbes: NetworkProbeResult[] }>;
+}
+
+const MACOS_INSTALLER_BUNDLE_ID = "com.tokenmatrix.setup";
+
+export function detectLocalInstallerApp(params?: {
+  homedir?: string;
+  platform?: string;
+  env?: Record<string, string | undefined>;
+}): { installed: boolean; executablePath: string | null } {
+  const homedir = params?.homedir ?? os.homedir();
+  const platform = params?.platform ?? os.platform();
+  const env = params?.env ?? process.env;
+
+  if (platform === "darwin") {
+    const candidates = [
+      "/Applications/Token Matrix.app",
+      path.join(homedir, "Applications", "Token Matrix.app"),
+    ];
+    for (const appDir of candidates) {
+      try {
+        if (fs.existsSync(appDir) && fs.statSync(appDir).isDirectory()) {
+          return { installed: true, executablePath: appDir };
+        }
+      } catch {
+        continue;
+      }
+    }
+    return { installed: false, executablePath: null };
+  }
+
+  if (platform === "win32") {
+    const localAppData = env.LOCALAPPDATA || path.join(homedir, "AppData", "Local");
+    const progFiles = env.ProgramFiles || "C:\\Program Files";
+    const progFilesX86 = env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
+    const candidates = [
+      path.join(localAppData, "Token Matrix", "Token Matrix.exe"),
+      path.join(localAppData, "Programs", "Token Matrix", "Token Matrix.exe"),
+      path.join(progFiles, "Token Matrix", "Token Matrix.exe"),
+      path.join(progFilesX86, "Token Matrix", "Token Matrix.exe"),
+    ];
+    for (const exe of candidates) {
+      try {
+        if (fs.existsSync(exe) && fs.statSync(exe).isFile()) {
+          return { installed: true, executablePath: exe };
+        }
+      } catch {
+        continue;
+      }
+    }
+    return { installed: false, executablePath: null };
+  }
+
+  return { installed: false, executablePath: null };
+}
+
+export async function launchLocalInstallerApp(params: {
+  apiOrigin: string;
+  homedir?: string;
+  platform?: string;
+  env?: Record<string, string | undefined>;
+  execBinary?: (
+    command: string,
+    args: readonly string[],
+    timeoutMs: number,
+  ) => Promise<{ ok: boolean; stdout: string; stderr?: string }>;
+  spawnDetached?: (command: string, args: readonly string[]) => boolean;
+}): Promise<{ ok: boolean; method: "native" | "deeplink" | "none"; fallbackUrl: string }> {
+  const fallbackUrl = `${params.apiOrigin.replace(/\/+$/, "")}/#download`;
+  const homedir = params.homedir ?? os.homedir();
+  const platform = params.platform ?? os.platform();
+  const env = params.env ?? process.env;
+  const execBin = params.execBinary ?? defaultExecBinary;
+  const spawnDetached =
+    params.spawnDetached ??
+    ((command: string, args: readonly string[]) => {
+      try {
+        const child = spawn(command, args, {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        child.unref();
+        return true;
+      } catch {
+        return false;
+      }
+    });
+
+  const detected = detectLocalInstallerApp({ homedir, platform, env });
+
+  if (platform === "darwin") {
+    // 1) LaunchServices bundle ID lookup works even if the user moved the .app outside /Applications.
+    const byBundle = await execBin("open", ["-b", MACOS_INSTALLER_BUNDLE_ID], 3_000);
+    if (byBundle.ok) {
+      return { ok: true, method: "native", fallbackUrl };
+    }
+    // 2) Direct path fallback if bundle registry is cold.
+    if (detected.executablePath) {
+      const byPath = await execBin("open", ["-a", detected.executablePath], 3_000);
+      if (byPath.ok) {
+        return { ok: true, method: "native", fallbackUrl };
+      }
+    }
+    return { ok: false, method: "none", fallbackUrl };
+  }
+
+  if (platform === "win32") {
+    // 1) Direct native executable launch (no browser middleman or protocol prompt).
+    if (detected.executablePath && spawnDetached(detected.executablePath, [])) {
+      return { ok: true, method: "native", fallbackUrl };
+    }
+    // 2) Check HKCU deep-link registration before trying tokenmatrix://open so Windows never pops an error dialog.
+    const regCheck = await execBin(
+      "reg",
+      ["query", "HKCU\\Software\\Classes\\tokenmatrix"],
+      2_000,
+    );
+    if (regCheck.ok) {
+      const launched = await execBin("cmd", ["/c", "start", "", "tokenmatrix://open"], 3_000);
+      if (launched.ok) {
+        return { ok: true, method: "deeplink", fallbackUrl };
+      }
+    }
+    return { ok: false, method: "none", fallbackUrl };
+  }
+
+  return { ok: false, method: "none", fallbackUrl };
 }
 
 function defaultExecBinary(
@@ -609,6 +737,7 @@ function inspectConfigHealth(
   env: Record<string, string | undefined>,
   redactor: Redactor,
   orcaCliFound: boolean,
+  installerDetected: boolean,
 ): { configHealth: ConfigHealthSummary; tmMediaRealPath: string | null } {
   const ccSettingsPath = path.join(homedir, ".cc-switch", "settings.json");
   const ccRaw = readSmallFileUtf8(ccSettingsPath);
@@ -687,6 +816,7 @@ function inspectConfigHealth(
       grok: inspectGrokConfig(grokDir),
       tmMediaPath: tmMediaRealPath ? redactor.redactString(tmMediaRealPath) : null,
       orcaCliFound,
+      installerDetected,
     },
   };
 }
@@ -1056,34 +1186,63 @@ export function diagnoseLocally(
     }
   }
 
+  const installerAction = (): Pick<SelfDiagnosisItem, "actionLabel" | "actionType" | "actionUrl"> =>
+    blackbox.configHealth?.installerDetected
+      ? {
+          actionLabel: "打开安装助手",
+          actionType: "open_installer",
+          actionUrl: "/#download",
+        }
+      : {
+          actionLabel: "下载安装助手",
+          actionType: "url",
+          actionUrl: "/#download",
+        };
+
   // 2. Network / Fake-IP / local proxy / TLS / clock skew diagnosis
+  // Separate core site hosts (`www.token-matrix.com` / `token-matrix.com`) from `media.token-matrix.com`
+  // so a media-only hiccup never falsely blames transparent proxy blocking on the main site.
   const probes = blackbox.networkProbes ?? [];
-  const fakeIpWithFail = probes.find((p) => p.ipClass === "fake_ip" && (!p.tlsOk || !p.httpsOk));
-  const proxyRefused =
+  const coreProbes = probes.filter((p) => p.host !== "media.token-matrix.com");
+  const mediaProbe = probes.find((p) => p.host === "media.token-matrix.com") ?? null;
+  const effectiveCoreProbes = coreProbes.length > 0 ? coreProbes : probes;
+
+  const coreFakeIpWithFail = effectiveCoreProbes.find(
+    (p) => p.ipClass === "fake_ip" && (!p.tlsOk || !p.httpsOk),
+  );
+  const coreProxyRefused =
     Boolean(blackbox.proxyEnv?.hasLocalProxy) &&
-    probes.some(
+    effectiveCoreProbes.some(
       (p) =>
         !p.httpsOk &&
         ((p.httpsError ?? "").includes("ECONNREFUSED") ||
           (p.tlsError ?? "").includes("ECONNREFUSED") ||
           (p.httpsError ?? "").includes("ECONNRESET")),
     );
-  const allHttpsFailed = probes.length > 0 && probes.every((p) => !p.httpsOk);
-  const tlsErrorProbe = probes.find((p) => !p.tlsOk && p.tlsError && p.tlsError !== "probe_total_timeout");
+  const allCoreHttpsFailed =
+    effectiveCoreProbes.length > 0 && effectiveCoreProbes.every((p) => !p.httpsOk);
+  const coreTlsErrorProbe = effectiveCoreProbes.find(
+    (p) => !p.tlsOk && p.tlsError && p.tlsError !== "probe_total_timeout",
+  );
+  const mediaOnlyFailed =
+    coreProbes.length > 0 &&
+    coreProbes.some((p) => p.httpsOk) &&
+    mediaProbe !== null &&
+    (!mediaProbe.httpsOk || !mediaProbe.tlsOk);
   const highClockSkew = probes.find(
     (p) => typeof p.clockSkewMs === "number" && Math.abs(p.clockSkewMs) > CLOCK_SKEW_WARN_MS,
   );
 
   let hitNetworkIssue = false;
-  if (fakeIpWithFail) {
+  if (coreFakeIpWithFail) {
     hitNetworkIssue = true;
     items.push({
       code: "network_fake_ip_tls",
       severity: "error",
       title: "检测到透明代理（Fake-IP）或 TLS 证书异常",
-      detail: `域名 ${fakeIpWithFail.host} 解析到 Fake-IP（198.18.x.x）且安全连接失败（${fakeIpWithFail.tlsError || fakeIpWithFail.httpsError || "连接异常"}），建议在代理软件中将 token-matrix.com 设为直连后重试。`,
+      detail: `域名 ${coreFakeIpWithFail.host} 解析到 Fake-IP（198.18.x.x）且安全连接失败（${coreFakeIpWithFail.tlsError || coreFakeIpWithFail.httpsError || "连接异常"}），建议在代理软件中将 token-matrix.com 设为直连后重试。`,
     });
-  } else if (proxyRefused) {
+  } else if (coreProxyRefused) {
     hitNetworkIssue = true;
     items.push({
       code: "network_local_proxy_refused",
@@ -1091,15 +1250,22 @@ export function diagnoseLocally(
       title: `本地代理拒绝连接（${blackbox.proxyEnv?.localProxyTarget || "127.0.0.1"}）`,
       detail: "检测到代理环境变量指向本机端口但连接被拒绝，请确认代理客户端已启动或关闭失效代理环境变量。",
     });
-  } else if (allHttpsFailed) {
+  } else if (allCoreHttpsFailed) {
     hitNetworkIssue = true;
     items.push({
       code: "network_offline",
       severity: "error",
-      title: "当前无法连通 Token Matrix 服务",
-      detail: tlsErrorProbe
-        ? `核心域名连接失败（${tlsErrorProbe.tlsError}），建议检查网络/代理；你也可直接导出脱敏诊断包发送给客服。`
-        : "所有核心域名均不可达，请检查网络连接或使用下方「导出脱敏诊断包」离线反馈。",
+      title: "当前无法连通 Token Matrix 主站",
+      detail: coreTlsErrorProbe
+        ? `核心域名连接失败（${coreTlsErrorProbe.tlsError}），建议检查网络或代理设置。`
+        : "核心域名暂时不可达，请检查网络连接。",
+    });
+  } else if (mediaOnlyFailed) {
+    items.push({
+      code: "media_host_unreachable",
+      severity: "warn",
+      title: "多模态服务连接受限",
+      detail: "主站连接正常，不影响日常模型对话；多模态媒体域名（media.token-matrix.com）暂不可达，如正在使用生图/视频功能请检查代理规则或稍后重试。",
     });
   }
 
@@ -1132,8 +1298,7 @@ export function diagnoseLocally(
         severity: "error",
         title: "检测到 CC Switch 本地代理占位符残留",
         detail: `${proxyManagedClients.join("、")} 的配置中残留 PROXY_MANAGED 或 127.0.0.1:15721，会导致请求无法直连网关，请重新打开安装助手一键修复。`,
-        actionLabel: "查看安装助手",
-        actionUrl: "/#download",
+        ...installerAction(),
       });
     }
 
@@ -1147,8 +1312,7 @@ export function diagnoseLocally(
         severity: "warn",
         title: "检测到客户端配置文件格式异常",
         detail: `${brokenClients.join("、")} 的配置文件解析失败，建议运行安装助手自动修复配置。`,
-        actionLabel: "查看安装助手",
-        actionUrl: "/#download",
+        ...installerAction(),
       });
     }
   }
@@ -1166,19 +1330,17 @@ export function diagnoseLocally(
       code: "tm_media_missing",
       severity: "warn",
       title: "未检测到多模态组件 tm-media",
-      detail: "本机未找到 tm-media 可执行文件，如遇生图/生视频工具不可用，请重新运行安装助手补装。",
-      actionLabel: "下载安装助手",
-      actionUrl: "/#download",
+      detail: "本机未找到 tm-media 组件，不影响普通对话；如需生图/生视频，请打开安装助手补装。",
+      ...installerAction(),
     });
   } else if (selfCheck && selfCheck.hasApiKey === false) {
     hitMcpOrOrcaIssue = true;
     items.push({
       code: "tm_media_no_key",
       severity: "warn",
-      title: "tm-media 未读取到有效 API Key",
-      detail: "多模态工具未检测到有效密钥，请在安装助手重新同步密钥配置后重启 Orca。",
-      actionLabel: "下载安装助手",
-      actionUrl: "/#download",
+      title: "多模态组件未同步 API Key",
+      detail: "不影响普通对话；如需使用生图/视频功能，请在安装助手同步配置后重启 Orca。",
+      ...installerAction(),
     });
   }
 
@@ -1189,8 +1351,9 @@ export function diagnoseLocally(
       items.push({
         code: "claude_mcp_timeout_low",
         severity: "info",
-        title: "Claude MCP 工具超时时间偏低或未配置",
-        detail: "建议将 ~/.claude/settings.json 中的 MCP_TOOL_TIMEOUT 设为 300000（ms），避免生成视频耗时较长时被客户端提前中断。",
+        title: "Claude Code 生成视频超时建议优化",
+        detail: "当前未配置较长的 MCP 工具超时，普通操作不受影响；生成较长视频时建议通过安装助手自动优化超时配置。",
+        ...installerAction(),
       });
     }
   }
@@ -1200,11 +1363,10 @@ export function diagnoseLocally(
     hitMcpOrOrcaIssue = true;
     items.push({
       code: "orca_version_old",
-      severity: "warn",
-      title: `当前 Orca 版本偏旧（v${orcaVer}）`,
-      detail: `建议使用 Orca v${MIN_ORCA_VERSION} 及以上版本以获得完整插件与多模态兼容支持。`,
-      actionLabel: "前往更新",
-      actionUrl: "/#download",
+      severity: "info",
+      title: `可更新至新版 Orca（当前 v${orcaVer}）`,
+      detail: `建议升级至 Orca v${MIN_ORCA_VERSION} 及以上版本以获得更好的插件与多模态体验。`,
+      ...installerAction(),
     });
   }
 
@@ -1347,6 +1509,10 @@ export async function collectLocalBlackbox(params: {
   const runProbe = deps.probeNetwork ?? runNetworkProbes;
   const orcaCliFound =
     deps.hasOrcaCli !== undefined ? deps.hasOrcaCli() : Boolean(resolveLocalOrcaCli({ platform, env, homedir }));
+  const installerDetected =
+    deps.detectInstaller !== undefined
+      ? deps.detectInstaller()
+      : detectLocalInstallerApp({ homedir, platform, env }).installed;
 
   // Fast local file reads (bounded tails, strictly read-only, zero cc-switch.db or session DB).
   const tmMediaEvents = readTmMediaBlackbox(homedir, redactor);
@@ -1357,6 +1523,7 @@ export async function collectLocalBlackbox(params: {
     env,
     redactor,
     orcaCliFound,
+    installerDetected,
   );
   const { daemonErrorsTail, crashpadLatestMtime } = readOrcaDaemonErrorsAndCrashpad(
     homedir,

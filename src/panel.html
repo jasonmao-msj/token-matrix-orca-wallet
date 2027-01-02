@@ -1365,6 +1365,10 @@
       border-color: rgba(52, 211, 153, 0.24);
       background: rgba(16, 185, 129, 0.05);
     }
+    .fb-diag-box.is-info {
+      border-color: var(--border);
+      background: var(--surface-subtle);
+    }
     .fb-diag-trigger {
       width: 100%;
       padding: 9px 11px;
@@ -1409,6 +1413,7 @@
     }
     .fb-diag-box.is-warn .fb-diag-dot { background: var(--warn); }
     .fb-diag-box.is-error .fb-diag-dot { background: var(--danger); }
+    .fb-diag-box.is-info .fb-diag-dot { background: var(--green); }
     .fb-diag-chevron {
       font-size: 10.5px;
       color: var(--muted);
@@ -1441,6 +1446,34 @@
       padding-top: 8px;
       border-top: 1px solid var(--border);
     }
+    .fb-diag-item-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .fb-diag-badge {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      line-height: 1.35;
+    }
+    .fb-diag-badge.is-error {
+      color: var(--danger);
+      background: rgba(239, 68, 68, 0.14);
+    }
+    .fb-diag-badge.is-warn {
+      color: var(--warn);
+      background: rgba(245, 158, 11, 0.14);
+    }
+    .fb-diag-badge.is-info {
+      color: var(--muted);
+      background: var(--hover);
+    }
+    html.light .fb-diag-badge.is-error { color: #dc2626; }
+    html.light .fb-diag-badge.is-warn { color: #b45309; }
     .fb-diag-title {
       font-size: 11.5px;
       font-weight: 600;
@@ -3503,7 +3536,7 @@
       const panel = $("fb-diag-detail-panel");
 
       feedbackDiagExpanded = false;
-      box.classList.remove("is-ok", "is-warn", "is-error", "expanded");
+      box.classList.remove("is-ok", "is-warn", "is-error", "is-info", "expanded");
       btn.setAttribute("aria-expanded", "false");
 
       if (loading) {
@@ -3520,7 +3553,10 @@
 
       spinner.classList.add("fb-hidden");
       dot.classList.remove("fb-hidden");
-      const list = Array.isArray(items) ? items : [];
+      const sevRank = (s) => (s === "error" ? 0 : s === "warn" ? 1 : 2);
+      const list = (Array.isArray(items) ? items.slice() : []).sort(
+        (a, b) => sevRank(a.severity) - sevRank(b.severity),
+      );
 
       if (list.length === 0) {
         box.classList.add("is-ok");
@@ -3533,43 +3569,65 @@
         return;
       }
 
-      const hasError = list.some((i) => i.severity === "error");
-      box.classList.add(hasError ? "is-error" : "is-warn");
+      const errCount = list.filter((i) => i.severity === "error").length;
+      const warnCount = list.filter((i) => i.severity === "warn").length;
+      const infoCount = list.length - errCount - warnCount;
+      box.classList.add(errCount > 0 ? "is-error" : warnCount > 0 ? "is-warn" : "is-info");
       btn.disabled = false;
       chev.classList.remove("fb-hidden");
       chev.textContent = "详情 ▾";
 
+      const badgeLabel = (sev) => (sev === "error" ? "异常" : sev === "warn" ? "警告" : "提醒");
+
       if (list.length === 1) {
-        summary.textContent = list[0].title || "发现 1 项异常";
-        if (list[0].detail) {
-          line2.textContent = list[0].detail;
+        const only = list[0];
+        summary.textContent =
+          only.severity === "info"
+            ? "环境正常 · 1 条提醒"
+            : only.title || (only.severity === "error" ? "1 项异常" : "1 项警告");
+        const previewLine = only.severity === "info" ? only.title : only.detail;
+        if (previewLine) {
+          line2.textContent = previewLine;
           line2.classList.remove("fb-hidden");
         } else {
           line2.classList.add("fb-hidden");
         }
         line3.classList.add("fb-hidden");
       } else {
-        summary.textContent = "发现 " + list.length + " 项异常";
-        line2.textContent = "· " + (list[0].title || "");
+        const parts = [];
+        if (errCount > 0) parts.push(errCount + " 项异常");
+        if (warnCount > 0) parts.push(warnCount + " 项警告");
+        if (infoCount > 0) parts.push(infoCount + " 条提醒");
+        summary.textContent = errCount === 0 && warnCount === 0
+          ? "环境正常 · " + infoCount + " 条提醒"
+          : parts.join(" · ");
+        line2.textContent = "[" + badgeLabel(list[0].severity) + "] " + (list[0].title || "");
         line2.classList.remove("fb-hidden");
-        line3.textContent = list.length > 2
-          ? "· " + (list[1].title || "") + " 等"
-          : "· " + (list[1].title || "");
+        const l3Prefix = "[" + badgeLabel(list[1].severity) + "] " + (list[1].title || "");
+        line3.textContent = list.length > 2 ? l3Prefix + " 等" : l3Prefix;
         line3.classList.remove("fb-hidden");
       }
 
       const origin = (feedbackDraft && feedbackDraft.apiOrigin) || (current && current.apiOrigin) || "https://www.token-matrix.com";
       panel.innerHTML = list.map((item, idx) => {
+        const sevCls = item.severity === "error" ? "is-error" : item.severity === "warn" ? "is-warn" : "is-info";
         let actionHtml = "";
-        if (item.actionLabel && item.actionUrl) {
-          const rawUrl = String(item.actionUrl).startsWith("/")
-            ? origin.replace(/\/+$/, "") + item.actionUrl
-            : item.actionUrl;
-          actionHtml = `<button class="fb-diag-action" type="button" data-diag-url="${escapeHtml(rawUrl)}" data-diag-idx="${idx}">${escapeHtml(item.actionLabel)} ↗</button>`;
+        if (item.actionLabel && (item.actionUrl || item.actionType === "open_installer")) {
+          const isInstaller = item.actionType === "open_installer";
+          const rawUrl = item.actionUrl
+            ? (String(item.actionUrl).startsWith("/")
+                ? origin.replace(/\/+$/, "") + item.actionUrl
+                : item.actionUrl)
+            : origin.replace(/\/+$/, "") + "/#download";
+          const arrow = isInstaller ? "" : " ↗";
+          actionHtml = `<button class="fb-diag-action" type="button" data-diag-action-type="${isInstaller ? "open_installer" : "url"}" data-diag-url="${escapeHtml(rawUrl)}" data-diag-idx="${idx}">${escapeHtml(item.actionLabel)}${arrow}</button>`;
         }
         return `
           <div class="fb-diag-item">
-            <div class="fb-diag-title">${escapeHtml(item.title)}</div>
+            <div class="fb-diag-item-head">
+              <span class="fb-diag-badge ${sevCls}">${badgeLabel(item.severity)}</span>
+              <span class="fb-diag-title">${escapeHtml(item.title)}</span>
+            </div>
             <div class="fb-diag-detail">${escapeHtml(item.detail)}</div>
             ${actionHtml}
           </div>
@@ -3965,7 +4023,24 @@
     $("fb-body").addEventListener("click", (e) => {
       const diagBtn = e.target.closest(".fb-diag-action");
       if (diagBtn) {
+        const actionType = diagBtn.getAttribute("data-diag-action-type");
         const url = diagBtn.getAttribute("data-diag-url");
+        if (actionType === "open_installer" && window.orca) {
+          void (async () => {
+            try {
+              const res = await window.orca.plugin.request("feedback:openInstaller");
+              if (res && res.ok) {
+                showToast("正在打开安装助手");
+              } else {
+                const fallback = (res && res.fallbackUrl) || url;
+                if (fallback) void openExternalSafe(fallback);
+              }
+            } catch {
+              if (url) void openExternalSafe(url);
+            }
+          })();
+          return;
+        }
         if (url) void openExternalSafe(url);
         return;
       }

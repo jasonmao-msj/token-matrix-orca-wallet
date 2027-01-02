@@ -6,6 +6,7 @@ import type { OrcaWorkerApi } from "orca/worker";
 import {
   buildFinalFeedbackPayload,
   collectLocalBlackbox,
+  launchLocalInstallerApp,
   type CollectorDeps,
 } from "./feedback/collector";
 import { createRedactor } from "./feedback/redactor";
@@ -3192,6 +3193,19 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
 
     return submitRes as unknown as JsonValue;
+  });
+
+  orca.panels.handle("feedback:openInstaller", async (): Promise<JsonValue> => {
+    apiOrigin = await readEffectiveApiOrigin();
+    const deps = effectiveCollectorDeps();
+    const res = await launchLocalInstallerApp({
+      apiOrigin,
+      homedir: deps.homedir,
+      platform: deps.platform,
+      env: deps.env,
+      execBinary: deps.execBinary,
+    });
+    return res as unknown as JsonValue;
   });
 
   orca.panels.handle("feedback:getRecentTickets", async (input): Promise<JsonValue> => {
