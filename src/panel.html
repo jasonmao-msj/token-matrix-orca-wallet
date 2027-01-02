@@ -258,6 +258,135 @@
     .ico-btn:hover { background: var(--hover); color: var(--fg); }
     .ico-btn.spinning { color: var(--green-hi); }
     .ico-btn.spinning svg { animation: spin 0.75s linear infinite; }
+    .fb-top-pill {
+      height: 24px;
+      padding: 0 7px;
+      margin-right: 2px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--fg);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    }
+    .fb-top-pill svg { color: var(--green-hi); flex-shrink: 0; }
+    html.light .fb-top-pill svg { color: #059669; }
+    .fb-top-pill:hover {
+      background: rgba(16, 185, 129, 0.12);
+      border-color: rgba(52, 211, 153, 0.42);
+    }
+
+    /* One-time Update Intro Banner for Feedback Feature */
+    .fb-intro-bar {
+      display: none;
+      margin: 0 14px 10px;
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: 1px solid rgba(52, 211, 153, 0.30);
+      background:
+        radial-gradient(ellipse 90% 90% at 100% 0%, rgba(16, 185, 129, 0.14), transparent 65%),
+        var(--surface-subtle);
+      flex-shrink: 0;
+    }
+    .fb-intro-bar.show { display: block; }
+    .fb-intro-title {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--fg);
+      line-height: 1.35;
+      margin-bottom: 3px;
+    }
+    .fb-intro-title svg { color: var(--green-hi); flex-shrink: 0; }
+    html.light .fb-intro-title svg { color: #059669; }
+    .fb-intro-desc {
+      margin: 0 0 8px;
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+    .fb-intro-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .fb-intro-go {
+      height: 24px;
+      padding: 0 10px;
+      border-radius: 5px;
+      border: none;
+      background: var(--green);
+      color: var(--green-fg);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: filter 0.14s ease;
+    }
+    .fb-intro-go:hover { filter: brightness(1.07); }
+    .fb-intro-dismiss {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 11px;
+      padding: 2px 4px;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: color 0.12s ease, background 0.12s ease;
+    }
+    .fb-intro-dismiss:hover { color: var(--fg); background: var(--hover); }
+
+    /* Permanent Quiet Footer Feedback Entry */
+    .wallet-fb-foot {
+      padding: 0 14px 12px;
+      flex-shrink: 0;
+    }
+    .wallet-fb-entry {
+      width: 100%;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--fg);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+    .wallet-fb-entry:hover {
+      background: var(--hover);
+      border-color: rgba(52, 211, 153, 0.36);
+    }
+    .wallet-fb-entry-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .wallet-fb-entry-left svg { color: var(--green-hi); flex-shrink: 0; }
+    html.light .wallet-fb-entry-left svg { color: #059669; }
+    .wallet-fb-entry-hint {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
 
     /* Signed-In View */
     .wallet-view {
@@ -2116,12 +2245,13 @@
         </div>
       </div>
       <div class="icon-actions">
-        <button id="btn-feedback" class="ico-btn" type="button" title="问题反馈" aria-label="问题反馈">
-          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <button id="btn-feedback" class="fb-top-pill" type="button" title="问题反馈与一键自诊" aria-label="问题反馈">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
             <path d="M12 8v3" />
             <path d="M12 14h.01" />
           </svg>
+          <span>反馈</span>
         </button>
         <button id="btn-mask" class="ico-btn" type="button" title="隐藏 / 显示金额" aria-label="隐藏或显示金额">
           <svg id="eye-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -2245,6 +2375,22 @@
         <div id="hero-sub" class="hero-sub"></div>
       </section>
 
+      <div id="feedback-intro-bar" class="fb-intro-bar" role="status" aria-label="新功能引导">
+        <div class="fb-intro-title">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            <path d="M12 8v3" />
+            <path d="M12 14h.01" />
+          </svg>
+          <span>遇到问题？新增一键自诊与反馈</span>
+        </div>
+        <p class="fb-intro-desc">自动检测配置与网络异常，关联当前会话直达排查。</p>
+        <div class="fb-intro-actions">
+          <button id="btn-fb-intro-go" class="fb-intro-go" type="button">去看看</button>
+          <button id="btn-fb-intro-dismiss" class="fb-intro-dismiss" type="button">不再提示</button>
+        </div>
+      </div>
+
       <section class="summary-row">
         <div class="summary-cell">
           <span id="today-label" class="s-label">今日已用</span>
@@ -2292,6 +2438,20 @@
           </button>
         </div>
       </section>
+
+      <div id="wallet-feedback-foot" class="wallet-fb-foot">
+        <button id="btn-wallet-feedback-foot" class="wallet-fb-entry" type="button">
+          <span class="wallet-fb-entry-left">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+              <path d="M12 8v3" />
+              <path d="M12 14h.01" />
+            </svg>
+            <span>问题反馈</span>
+          </span>
+          <span class="wallet-fb-entry-hint">一键自诊 ›</span>
+        </button>
+      </div>
     </div>
 
     <section id="auth-view" class="auth-view" aria-label="登录 Token Matrix">
@@ -3172,6 +3332,7 @@
         setAccountMenuOpen(false);
         $("switch-bar").classList.remove("show");
         $("update-bar").classList.remove("show");
+        $("feedback-intro-bar").classList.remove("show");
         $("subscription-section").classList.remove("show", "state-normal", "state-expiring", "state-capped", "state-expired");
         $("wallet-view").classList.remove("has-sub");
         switchManualExpanded = false;
@@ -3332,6 +3493,7 @@
         $("inv-link-label").textContent = cfg.invite.copyLinkLabel;
         $("inv-perks").innerHTML = cfg.invite.perks.map((p) => "<li>" + escapeHtml(p) + "</li>").join("");
       }
+      renderFeedbackIntroBanner();
     }
 
     async function copyText(text, label) {
@@ -3679,6 +3841,97 @@
     let feedbackSelectedSessionId = "";
     let feedbackSessionExpandTier = "today";
     let feedbackSessionMenuOpen = false;
+
+    const FEEDBACK_INTRO_DISMISSED_KEY = "tm_wallet_feedback_intro_v1_dismissed";
+
+    function createFeedbackIntroController(deps) {
+      const ls = deps && deps.localStorage ? deps.localStorage : null;
+      const orcaStorage = deps && deps.orcaStorage ? deps.orcaStorage : null;
+      const onChange = deps && typeof deps.onChange === "function" ? deps.onChange : null;
+
+      let dismissed = false;
+      try {
+        if (ls && ls.getItem(FEEDBACK_INTRO_DISMISSED_KEY) === "1") {
+          dismissed = true;
+        }
+      } catch {
+        // ignore storage access errors
+      }
+
+      const notify = () => {
+        if (onChange) onChange(!dismissed);
+      };
+
+      const persistBoth = () => {
+        try {
+          if (ls) ls.setItem(FEEDBACK_INTRO_DISMISSED_KEY, "1");
+        } catch {
+          // ignore localStorage write errors
+        }
+        if (orcaStorage && typeof orcaStorage.set === "function") {
+          try {
+            void Promise.resolve(orcaStorage.set(FEEDBACK_INTRO_DISMISSED_KEY, true)).catch(() => {});
+          } catch {
+            // ignore orca.storage write errors
+          }
+        }
+      };
+
+      return {
+        isVisible() {
+          return !dismissed;
+        },
+        async hydrate() {
+          if (orcaStorage && typeof orcaStorage.get === "function") {
+            try {
+              const saved = await orcaStorage.get(FEEDBACK_INTRO_DISMISSED_KEY);
+              if (saved === true || saved === "1") {
+                dismissed = true;
+                try {
+                  if (ls) ls.setItem(FEEDBACK_INTRO_DISMISSED_KEY, "1");
+                } catch {}
+                notify();
+                return false;
+              }
+              if (dismissed) {
+                // Backfill orca.storage if localStorage already recorded dismissal.
+                void Promise.resolve(orcaStorage.set(FEEDBACK_INTRO_DISMISSED_KEY, true)).catch(() => {});
+              }
+            } catch {
+              // ignore hydrate failure; fall back to localStorage state
+            }
+          }
+          notify();
+          return !dismissed;
+        },
+        dismiss() {
+          dismissed = true;
+          persistBoth();
+          notify();
+        },
+        go(openFeedbackFn) {
+          dismissed = true;
+          persistBoth();
+          notify();
+          if (typeof openFeedbackFn === "function") {
+            return openFeedbackFn();
+          }
+        },
+      };
+    }
+
+    function renderFeedbackIntroBanner() {
+      const bar = $("feedback-intro-bar");
+      if (!bar) return;
+      const signedIn = Boolean(current && current.authStatus === "signed_in");
+      bar.classList.toggle("show", signedIn && !feedbackOpen && feedbackIntro.isVisible());
+    }
+
+    const feedbackIntro = createFeedbackIntroController({
+      localStorage: typeof window !== "undefined" ? window.localStorage : null,
+      orcaStorage: typeof window !== "undefined" && window.orca ? window.orca.storage : null,
+      onChange: renderFeedbackIntroBanner,
+    });
 
     const FB_CAT_LABELS = {
       media: "多模态生成",
@@ -4454,7 +4707,16 @@
     }
 
     $("btn-feedback").addEventListener("click", () => {
-      void openFeedbackDrawer();
+      void feedbackIntro.go(() => openFeedbackDrawer());
+    });
+    $("btn-wallet-feedback-foot").addEventListener("click", () => {
+      void feedbackIntro.go(() => openFeedbackDrawer());
+    });
+    $("btn-fb-intro-go").addEventListener("click", () => {
+      void feedbackIntro.go(() => openFeedbackDrawer());
+    });
+    $("btn-fb-intro-dismiss").addEventListener("click", () => {
+      feedbackIntro.dismiss();
     });
     $("btn-auth-feedback").addEventListener("click", () => {
       void openFeedbackDrawer();
@@ -4672,6 +4934,7 @@
 
     (async () => {
       if (!window.orca) return;
+      void feedbackIntro.hydrate();
       window.orca.plugin.on("wallet:update", render);
       render(
         await window.orca.plugin.request(

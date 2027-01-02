@@ -5265,6 +5265,10 @@ test("v1.5.0 silent self-update compatibility guard: real v1.5.0 bundle passes v
   const panelHtml = fs.readFileSync(path.join(rootDir, "src", "panel.html"), "utf8");
   for (const marker of [
     'id="btn-feedback"',
+    'id="btn-wallet-feedback-foot"',
+    'id="feedback-intro-bar"',
+    'id="btn-fb-intro-go"',
+    'id="btn-fb-intro-dismiss"',
     'id="btn-auth-feedback"',
     'id="feedback-view"',
     'id="fb-diag-box"',
@@ -5499,4 +5503,127 @@ test("session selector progressive 3-tier disclosure (today / 7d / all), empty-t
   const pCappedAll = helpers.getVisibleSessionsPlan(sixtyFrontend, "all", nowMs);
   assert.equal(pCappedAll.visible.length, 50);
   assert.equal(pCappedAll.expandAction, null);
+});
+
+test("one-time feedback intro banner: visible on first open, persists dismiss across reload, and '去看看' opens feedback & dismisses", async () => {
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const panelHtml = fs.readFileSync(path.join(rootDir, "src", "panel.html"), "utf8");
+
+  // 1) Concise product copy & permanent visible entries present
+  assert.ok(panelHtml.includes("遇到问题？新增一键自诊与反馈"));
+  assert.ok(panelHtml.includes("自动检测配置与网络异常，关联当前会话直达排查。"));
+  assert.ok(panelHtml.includes("去看看"));
+  assert.ok(panelHtml.includes("不再提示"));
+  assert.ok(panelHtml.includes("tm_wallet_feedback_intro_v1_dismissed"));
+  assert.ok(panelHtml.includes("问题反馈"));
+
+  // 2) Extract real `createFeedbackIntroController` from panel.html and test full lifecycle
+  const scriptContent = /<script\b[^>]*>([\s\S]*?)<\/script>/i.exec(panelHtml)?.[1] ?? "";
+  const startIdx = scriptContent.indexOf("const FEEDBACK_INTRO_DISMISSED_KEY =");
+  const endIdx = scriptContent.indexOf("function renderFeedbackIntroBanner(");
+  assert.ok(startIdx >= 0 && endIdx > startIdx, "expected feedback intro controller in src/panel.html");
+  const snippet = scriptContent.slice(startIdx, endIdx);
+
+  type IntroController = {
+    isVisible: () => boolean;
+    hydrate: () => Promise<boolean>;
+    dismiss: () => void;
+    go: (openFn: () => void) => void;
+  };
+  const { FEEDBACK_INTRO_DISMISSED_KEY, createFeedbackIntroController } = new Function(
+    `${snippet}\nreturn { FEEDBACK_INTRO_DISMISSED_KEY, createFeedbackIntroController };`,
+  )() as {
+    FEEDBACK_INTRO_DISMISSED_KEY: string;
+    createFeedbackIntroController: (deps: {
+      localStorage?: { getItem(k: string): string | null; setItem(k: string, v: string): void };
+      orcaStorage?: { get(k: string): Promise<unknown>; set(k: string, v: unknown): Promise<void> };
+      onChange?: (visible: boolean) => void;
+    }) => IntroController;
+  };
+  assert.equal(FEEDBACK_INTRO_DISMISSED_KEY, "tm_wallet_feedback_intro_v1_dismissed");
+
+  const makeMockStores = () => {
+    const lsMap = new Map<string, string>();
+    const orcaMap = new Map<string, unknown>();
+    return {
+      lsMap,
+      orcaMap,
+      localStorage: {
+        getItem: (k: string) => lsMap.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          lsMap.set(k, v);
+        },
+      },
+      orcaStorage: {
+        get: async (k: string) => orcaMap.get(k),
+        set: async (k: string, v: unknown) => {
+          orcaMap.set(k, v);
+        },
+      },
+    };
+  };
+
+  // Case A: First open after upgrade -> visible by default; clicking "不再提示" hides & persists to both stores
+  const storesA = makeMockStores();
+  const visibilityEventsA: boolean[] = [];
+  const ctrlA1 = createFeedbackIntroController({
+    localStorage: storesA.localStorage,
+    orcaStorage: storesA.orcaStorage,
+    onChange: (v) => visibilityEventsA.push(v),
+  });
+  assert.equal(ctrlA1.isVisible(), true, "first open must show intro banner by default");
+  assert.equal(await ctrlA1.hydrate(), true);
+
+  ctrlA1.dismiss();
+  assert.equal(ctrlA1.isVisible(), false, "clicking 不再提示 must hide immediately");
+  assert.equal(storesA.lsMap.get(FEEDBACK_INTRO_DISMISSED_KEY), "1");
+  assert.equal(storesA.orcaMap.get(FEEDBACK_INTRO_DISMISSED_KEY), true);
+  assert.equal(visibilityEventsA.at(-1), false);
+
+  // Reload (both stores present) -> stays hidden
+  const ctrlA2 = createFeedbackIntroController({
+    localStorage: storesA.localStorage,
+    orcaStorage: storesA.orcaStorage,
+  });
+  assert.equal(ctrlA2.isVisible(), false, "reloaded view must stay hidden via localStorage");
+  assert.equal(await ctrlA2.hydrate(), false);
+
+  // Reload after WebView localStorage wipe (only orca.storage persisted across Orca restart) -> hydrates to hidden
+  const freshLs = new Map<string, string>();
+  const ctrlA3 = createFeedbackIntroController({
+    localStorage: {
+      getItem: (k) => freshLs.get(k) ?? null,
+      setItem: (k, v) => {
+        freshLs.set(k, v);
+      },
+    },
+    orcaStorage: storesA.orcaStorage,
+  });
+  assert.equal(await ctrlA3.hydrate(), false, "orca.storage persistence must suppress banner after restart");
+  assert.equal(ctrlA3.isVisible(), false);
+  assert.equal(freshLs.get(FEEDBACK_INTRO_DISMISSED_KEY), "1", "localStorage backfilled from orca.storage");
+
+  // Case B: Clicking "去看看" enters feedback view AND marks dismissed in both stores
+  const storesB = makeMockStores();
+  let openedFeedback = 0;
+  const ctrlB = createFeedbackIntroController({
+    localStorage: storesB.localStorage,
+    orcaStorage: storesB.orcaStorage,
+  });
+  assert.equal(ctrlB.isVisible(), true);
+  ctrlB.go(() => {
+    openedFeedback += 1;
+  });
+  assert.equal(openedFeedback, 1, "去看看 must open feedback view");
+  assert.equal(ctrlB.isVisible(), false, "去看看 must immediately hide intro banner");
+  assert.equal(storesB.lsMap.get(FEEDBACK_INTRO_DISMISSED_KEY), "1");
+  assert.equal(storesB.orcaMap.get(FEEDBACK_INTRO_DISMISSED_KEY), true);
+
+  // Subsequent load after "去看看" stays hidden
+  const ctrlB2 = createFeedbackIntroController({
+    localStorage: storesB.localStorage,
+    orcaStorage: storesB.orcaStorage,
+  });
+  assert.equal(ctrlB2.isVisible(), false);
+  assert.equal(await ctrlB2.hydrate(), false);
 });
