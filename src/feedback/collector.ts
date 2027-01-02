@@ -1412,7 +1412,7 @@ export function diagnoseLocally(
   };
 }
 
-const MAX_SESSION_OPTIONS = 20;
+export const MAX_SESSION_OPTIONS = 50;
 const MAX_SESSION_READ_ENTRIES = 8;
 const MAX_SESSION_ENTRY_TEXT_CHARS = 600;
 

@@ -5269,7 +5269,8 @@ test("v1.5.0 silent self-update compatibility guard: real v1.5.0 bundle passes v
     'id="feedback-view"',
     'id="fb-diag-box"',
     'id="btn-fb-diag-toggle"',
-    'id="fb-session-select"',
+    'id="fb-session-trigger"',
+    'id="fb-session-menu"',
     'id="btn-fb-submit"',
     "打开安装助手自动修复",
     'id="fb-history-wrap"',
@@ -5283,7 +5284,7 @@ test("v1.5.0 silent self-update compatibility guard: real v1.5.0 bundle passes v
   ]) {
     assert.ok(panelHtml.includes(marker), `panel.html must include ${marker}`);
   }
-  for (const clutter of ["透明附带数据", "预览完整发送内容", "脱敏诊断包", "所见即所发"]) {
+  for (const clutter of ["透明附带数据", "预览完整发送内容", "脱敏诊断包", "所见即所发", "<select"]) {
     assert.equal(panelHtml.includes(clutter), false, `panel.html must stay minimal without "${clutter}"`);
   }
 
@@ -5368,4 +5369,134 @@ test("v1.5.0 silent self-update compatibility guard: real v1.5.0 bundle passes v
       `panel preview JSON must match worker transmitted JSON byte-for-byte for ${JSON.stringify(toggles)}`,
     );
   }
+});
+
+test("session selector progressive 3-tier disclosure (today / 7d / all), empty-tier skip, 50-item cap, and time formatting", () => {
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const panelHtml = fs.readFileSync(path.join(rootDir, "src", "panel.html"), "utf8");
+  const scriptContent = /<script\b[^>]*>([\s\S]*?)<\/script>/i.exec(panelHtml)?.[1] ?? "";
+  const startIdx = scriptContent.indexOf("const FB_SESSION_MAX_ALL =");
+  const endIdx = scriptContent.indexOf("function setSessionMenuOpen(");
+  assert.ok(startIdx >= 0 && endIdx > startIdx, "expected session tier helpers in src/panel.html");
+  const snippet = scriptContent.slice(startIdx, endIdx);
+
+  type SessionOpt = { orcaSessionId: string; agent: string; agentLabel: string; title: string; updatedAtMs: number | null };
+  type Plan = {
+    tier: "today" | "7d" | "all";
+    visible: SessionOpt[];
+    emptyText: string;
+    expandAction: { nextTier: "7d" | "all"; count: number; label: string } | null;
+  };
+  const helpers = new Function(
+    `${snippet}\nreturn { FB_SESSION_MAX_ALL, getLocalDayStartMs, formatSessionTimeLabel, partitionSessionsByTier, getVisibleSessionsPlan };`,
+  )() as {
+    FB_SESSION_MAX_ALL: number;
+    getLocalDayStartMs: (ms: number) => number;
+    formatSessionTimeLabel: (updatedAtMs: number | null, nowMs?: number) => string;
+    partitionSessionsByTier: (sessions: SessionOpt[], nowMs?: number) => {
+      todayItems: SessionOpt[];
+      within7dExtra: SessionOpt[];
+      olderExtra: SessionOpt[];
+    };
+    getVisibleSessionsPlan: (sessions: SessionOpt[], tier: string, nowMs?: number) => Plan;
+  };
+
+  // Fixed local time: 2027-01-10 15:30:00 local time
+  const nowMs = new Date(2027, 0, 10, 15, 30, 0).getTime();
+  const makeSession = (id: string, updatedAtMs: number | null): SessionOpt => ({
+    orcaSessionId: id,
+    agent: "codex",
+    agentLabel: "Codex",
+    title: `会话 ${id}`,
+    updatedAtMs,
+  });
+
+  // 1) Time formatting: 刚刚, 12 分钟前, 今天 HH:mm, 3 天前
+  assert.equal(helpers.formatSessionTimeLabel(nowMs - 30_000, nowMs), "刚刚");
+  assert.equal(helpers.formatSessionTimeLabel(nowMs - 12 * 60_000, nowMs), "12 分钟前");
+  const earlierTodayMs = new Date(2027, 0, 10, 9, 5, 0).getTime();
+  assert.equal(helpers.formatSessionTimeLabel(earlierTodayMs, nowMs), "今天 09:05");
+  const threeDaysAgoMs = new Date(2027, 0, 7, 14, 0, 0).getTime();
+  assert.equal(helpers.formatSessionTimeLabel(threeDaysAgoMs, nowMs), "3 天前");
+
+  // 2) Full 3-tier progression: today (2) -> 7d (+2) -> all (+2)
+  const mixed = [
+    makeSession("t1", nowMs - 10 * 60_000),
+    makeSession("t2", earlierTodayMs),
+    makeSession("w1", new Date(2027, 0, 9, 18, 0, 0).getTime()),
+    makeSession("w2", threeDaysAgoMs),
+    makeSession("o1", new Date(2026, 11, 25, 10, 0, 0).getTime()),
+    makeSession("o2", null),
+  ];
+
+  const pToday = helpers.getVisibleSessionsPlan(mixed, "today", nowMs);
+  assert.equal(pToday.tier, "today");
+  assert.deepEqual(pToday.visible.map((s) => s.orcaSessionId), ["t1", "t2"]);
+  assert.equal(pToday.emptyText, "");
+  assert.deepEqual(pToday.expandAction, {
+    nextTier: "7d",
+    count: 2,
+    label: "… 展开近 7 天（还有 2 条）",
+  });
+
+  const p7d = helpers.getVisibleSessionsPlan(mixed, "7d", nowMs);
+  assert.equal(p7d.tier, "7d");
+  assert.deepEqual(p7d.visible.map((s) => s.orcaSessionId), ["t1", "t2", "w1", "w2"]);
+  assert.equal(p7d.emptyText, "");
+  assert.deepEqual(p7d.expandAction, {
+    nextTier: "all",
+    count: 2,
+    label: "… 展开全部（还有 2 条）",
+  });
+
+  const pAll = helpers.getVisibleSessionsPlan(mixed, "all", nowMs);
+  assert.equal(pAll.tier, "all");
+  assert.deepEqual(pAll.visible.map((s) => s.orcaSessionId), ["t1", "t2", "w1", "w2", "o1", "o2"]);
+  assert.equal(pAll.expandAction, null);
+
+  // 3) Edge case A: today is empty, 7d has items, older has items
+  const noToday = mixed.slice(2);
+  const pNoToday = helpers.getVisibleSessionsPlan(noToday, "today", nowMs);
+  assert.equal(pNoToday.visible.length, 0);
+  assert.equal(pNoToday.emptyText, "今天暂无会话");
+  assert.equal(pNoToday.expandAction?.nextTier, "7d");
+  assert.equal(pNoToday.expandAction?.count, 2);
+
+  // 4) Edge case B: today is empty AND 7d is empty, but older has items -> skips straight to "all"
+  const onlyOlder = mixed.slice(4);
+  const pOnlyOlder = helpers.getVisibleSessionsPlan(onlyOlder, "today", nowMs);
+  assert.equal(pOnlyOlder.visible.length, 0);
+  assert.equal(pOnlyOlder.emptyText, "今天暂无会话");
+  assert.deepEqual(pOnlyOlder.expandAction, {
+    nextTier: "all",
+    count: 2,
+    label: "… 展开全部（还有 2 条）",
+  });
+
+  // 5) Edge case C: only today items -> no expand button
+  const onlyToday = mixed.slice(0, 2);
+  const pOnlyToday = helpers.getVisibleSessionsPlan(onlyToday, "today", nowMs);
+  assert.equal(pOnlyToday.visible.length, 2);
+  assert.equal(pOnlyToday.expandAction, null);
+
+  // 6) Edge case D: 50-item cap enforced in both backend summarizeOrcaAgentSessions and frontend "all"
+  const sixtyRawAgents = Array.from({ length: 60 }, (_, idx) => ({
+    orcaSessionId: `orca_session_id:s_${idx}`,
+    agent: "codex",
+    title: `对话 ${idx}`,
+    state: "done",
+    updatedAt: nowMs - (idx + 10) * 86_400_000,
+  }));
+  const summarized = feedbackCollectorMod.summarizeOrcaAgentSessions(
+    { ok: true, result: { agents: sixtyRawAgents } },
+    feedbackRedactorMod.createRedactor(),
+  );
+  assert.equal(summarized.length, 50);
+  assert.equal(summarized[0]?.orcaSessionId, "orca_session_id:s_0");
+  assert.equal(summarized[49]?.orcaSessionId, "orca_session_id:s_49");
+
+  const sixtyFrontend = sixtyRawAgents.map((a) => makeSession(a.orcaSessionId, a.updatedAt));
+  const pCappedAll = helpers.getVisibleSessionsPlan(sixtyFrontend, "all", nowMs);
+  assert.equal(pCappedAll.visible.length, 50);
+  assert.equal(pCappedAll.expandAction, null);
 });
