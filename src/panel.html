@@ -322,22 +322,50 @@
     }
     .fb-intro-dismiss:hover { color: var(--fg); background: var(--hover); }
 
-    /* Permanent Quiet Footer Feedback Entry */
+    /* Permanent Quiet Footer Feedback Entry (pixel-aligned with collapsed invite strip) */
     .wallet-fb-foot {
       padding: 0 14px 12px;
       flex-shrink: 0;
     }
+    .foot-strip-left {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .foot-strip-ico {
+      width: 16px;
+      height: 16px;
+      flex: 0 0 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .foot-strip-ico.is-gift { color: #f59e0b; }
+    .foot-strip-ico.is-feedback { color: var(--green-hi); }
+    html.light .foot-strip-ico.is-feedback { color: #059669; }
+    .foot-strip-label {
+      flex: 1;
+      min-width: 0;
+      text-align: left;
+      font-size: 12.5px;
+      font-weight: 550;
+      line-height: 1.25;
+      color: var(--fg);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
     .wallet-fb-entry {
       width: 100%;
-      height: 32px;
-      padding: 0 10px;
-      border-radius: 7px;
+      height: 38px;
+      padding: 0 12px;
+      border-radius: 8px;
       border: 1px solid var(--border);
       background: var(--surface-subtle);
       color: var(--fg);
       font-family: inherit;
-      font-size: 11.5px;
-      font-weight: 500;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -349,14 +377,6 @@
       background: var(--hover);
       border-color: rgba(52, 211, 153, 0.36);
     }
-    .wallet-fb-entry-left {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-    }
-    .wallet-fb-entry-left svg { color: var(--green-hi); flex-shrink: 0; }
-    html.light .wallet-fb-entry-left svg { color: #059669; }
     .wallet-fb-entry-hint {
       font-size: 11px;
       color: var(--muted);
@@ -1087,14 +1107,18 @@
       transition: background 0.12s ease, color 0.12s ease;
     }
     .inv-collapse-btn:hover { background: var(--hover); color: var(--fg); }
+    .invite-slot.is-collapsed {
+      padding-bottom: 8px;
+    }
     .invite-slot.is-collapsed .invite-card { display: none; }
     .invite-mini {
       display: none;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      height: 34px;
-      padding: 0 8px 0 10px;
+      width: 100%;
+      height: 38px;
+      padding: 0 12px;
       border-radius: 8px;
       border: 1px solid rgba(52, 211, 153, 0.24);
       background:
@@ -1111,20 +1135,11 @@
         var(--hover);
     }
     .invite-slot.is-collapsed .invite-mini { display: flex; }
-    .inv-mini-text {
-      flex: 1;
-      min-width: 0;
-      font-size: 11.5px;
-      font-weight: 550;
-      color: var(--fg);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
     .inv-mini-actions {
       display: inline-flex;
       align-items: center;
       gap: 2px;
+      margin-right: -4px;
       flex-shrink: 0;
     }
     .inv-mini-ico {
@@ -2473,12 +2488,14 @@
         <div class="invite-card">
           <div class="inv-head">
             <span class="inv-head-main">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="3" y="8" width="18" height="4" rx="1" />
-                <path d="M12 8v13" />
-                <path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7" />
-                <path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5" />
-              </svg>
+              <span class="foot-strip-ico is-gift" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="8" width="18" height="4" rx="1" />
+                  <path d="M12 8v13" />
+                  <path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7" />
+                  <path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5" />
+                </svg>
+              </span>
               <span id="inv-title" class="inv-title">好友充值 返平台红包</span>
             </span>
             <button id="btn-invite-collapse" class="inv-collapse-btn" type="button" title="收起" aria-label="收起邀请卡片">
@@ -2498,7 +2515,17 @@
           </button>
         </div>
         <div id="invite-mini-bar" class="invite-mini" role="button" tabindex="0" aria-expanded="false" aria-label="展开邀请好友返红包卡片">
-          <span class="inv-mini-text">🎁 邀请好友充值，返平台红包</span>
+          <span class="foot-strip-left">
+            <span class="foot-strip-ico is-gift" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="8" width="18" height="4" rx="1" />
+                <path d="M12 8v13" />
+                <path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7" />
+                <path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5" />
+              </svg>
+            </span>
+            <span class="foot-strip-label">邀请好友充值，返平台红包</span>
+          </span>
           <span class="inv-mini-actions">
             <button id="btn-invite-mini-copy" class="inv-mini-ico" type="button" title="复制邀请链接" aria-label="复制邀请链接">
               <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -2517,13 +2544,15 @@
 
       <div id="wallet-feedback-foot" class="wallet-fb-foot">
         <button id="btn-wallet-feedback-foot" class="wallet-fb-entry" type="button">
-          <span class="wallet-fb-entry-left">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-              <path d="M12 8v3" />
-              <path d="M12 14h.01" />
-            </svg>
-            <span>问题反馈</span>
+          <span class="foot-strip-left">
+            <span class="foot-strip-ico is-feedback" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                <path d="M12 8v3" />
+                <path d="M12 14h.01" />
+              </svg>
+            </span>
+            <span class="foot-strip-label">问题反馈</span>
           </span>
           <span class="wallet-fb-entry-hint">一键自诊 ›</span>
         </button>

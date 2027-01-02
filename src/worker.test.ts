@@ -5521,7 +5521,10 @@ test("one-time feedback intro banner, icon-only top button, and collapsible invi
   assert.ok(panelHtml.includes("不再提示"));
   assert.ok(panelHtml.includes("tm_wallet_feedback_intro_v2_dismissed"));
   assert.ok(panelHtml.includes("tm_wallet_referral_collapsed_v1"));
-  assert.ok(panelHtml.includes("🎁 邀请好友充值，返平台红包"));
+  assert.ok(panelHtml.includes("邀请好友充值，返平台红包"));
+  assert.equal(panelHtml.includes("🎁"), false, "collapsed invite strip must use crisp 16x16 SVG icon, not emoji");
+  assert.ok(panelHtml.includes('class="foot-strip-ico is-gift"'));
+  assert.ok(panelHtml.includes('class="foot-strip-ico is-feedback"'));
   assert.ok(panelHtml.includes("问题反馈"));
 
   // 2) Extract real `createFeedbackIntroController` & `createReferralCollapseController` from panel.html
